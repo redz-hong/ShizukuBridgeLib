@@ -12,10 +12,14 @@
   "entrypoints": {
     "main": [
       "com.hongzhong.shizukubridge.lib.ShizukuBridgeLib"
+    ],
+    "client": [
+      "com.hongzhong.shizukubridge.lib.client.ShizukuBridgeClient"
     ]
   },
   "depends": {
     "fabricloader": ">=0.16.0",
+    "fabric-api": "*",
     "minecraft": "1.21.1",
     "java": ">=21"
   }

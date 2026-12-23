@@ -15,7 +15,7 @@ ShizukuBridgeLib —— 当前代码功能总结
 - 模组 ID：shizukubridge_lib
 - 包名：com.hongzhong.shizukubridge.lib
 - Maven group：com.hongzhong.shizukubridge.lib
-- 版本：mod_version 1.0.0
+- 版本：mod_version 1.1.0
 - 产物名：archives_base_name = shizukubridge-lib
 - Minecraft / Fabric / Java：
   * Minecraft 1.21.1
@@ -42,16 +42,21 @@ ShizukuBridgeLib —— 当前代码功能总结
     LICENSE_shizukubridge-lib。
 - 构建命令：./gradlew build
 - 产物：
-  * build/libs/shizukubridge-lib-1.0.0.jar（Remapped 构建产物）
-  * build/libs/shizukubridge-lib-1.0.0-sources.jar（源码包）
+  * build/libs/shizukubridge-lib-1.1.0.jar（Remapped 构建产物）
+  * build/libs/shizukubridge-lib-1.1.0-sources.jar（源码包）
 - 入口：com.hongzhong.shizukubridge.lib.ShizukuBridgeLib
   （实现 net.fabricmc.api.ModInitializer，声明于 fabric.mod.json 的
-  entrypoints.main）
+  entrypoints.main）；客户端入口
+  com.hongzhong.shizukubridge.lib.client.ShizukuBridgeClient
+  （实现 ClientModInitializer，声明于 entrypoints.client）
 - 公开静态成员：
   * MOD_ID = "shizukubridge_lib"
+  * VERSION = "1.1.0"
   * LOGGER（SLF4J Logger）
   * getBridge()：获取当前 ISystemBridge 实例
   * getHttpsServer()：获取 LocalHttpsBridgeServer 实例，未启动时为 null
+  * startHttpsServer() / stopHttpsServer()：启动/停止本地 HTTPS 服务
+  * getVersion()：读取 Fabric 模组元数据版本（回退到 VERSION）
 
 --------------------------------------------------------------------
 二、整体架构与运行流程
@@ -237,13 +242,13 @@ ShizukuBridgeLib —— 当前代码功能总结
 1. POST /api/hello
    - 请求体可空或 {}（非空时必须是 JSON 对象）；
    - 返回 data：
-     * version："1.0.0"（固定值）
+     * version：ShizukuBridgeLib.getVersion()（当前为 "1.1.0"）
      * service："shizukubridge-lib"
      * port：配置的实际监听端口（整数）
      * android：PlatformUtil.isAndroid()（布尔）
      * windows：PlatformUtil.isWindows()（布尔）
    - 示例响应：
-     {"ok":true,"data":{"version":"1.0.0","service":"shizukubridge-lib",
+     {"ok":true,"data":{"version":"1.1.0","service":"shizukubridge-lib",
      "port":47110,"android":false,"windows":false}}
    - 客户端 ShizukuBridge 每 10 秒调用一次该接口做健康检查。
 
@@ -406,7 +411,7 @@ ShizukuBridgeLib —— 当前代码功能总结
 --------------------------------------------------------------------
 - schemaVersion：1
 - id：shizukubridge_lib
-- version："${version}"（构建时由 processResources 展开为 1.0.0）
+- version："${version}"（构建时由 processResources 展开为 1.1.0）
 - name：ShizukuBridge Lib
 - description：Fabric library mod providing a platform-aware system
   bridge API for ShizukuBridge.
@@ -415,11 +420,14 @@ ShizukuBridgeLib —— 当前代码功能总结
 - environment："*"
 - entrypoints.main：
   com.hongzhong.shizukubridge.lib.ShizukuBridgeLib
+- entrypoints.client：
+  com.hongzhong.shizukubridge.lib.client.ShizukuBridgeClient
 - depends：
   * fabricloader：">=0.16.0"
+  * fabric-api："*"
   * minecraft："1.21.1"
   * java：">=21"
-- 无 mixins、无 accessWidener、无自定义依赖声明。
+- 无 mixins、无 accessWidener。
 - 构建 JAR 内容：
   * 编译后的全部类（含内部类）；
   * fabric.mod.json；
@@ -436,14 +444,15 @@ ShizukuBridgeLib —— 当前代码功能总结
                                  rootProject.name = 'shizukubridge-lib'
 - build.gradle                   Loom 插件、依赖、资源展开、Java 21、
                                  源码包与 LICENSE 打包配置
-- gradle.properties             构建内存/并行/缓存配置、Fabric 版本、
-                                 mod 版本与归档名
+- gradle.properties             构建内存/并行/缓存配置、Fabric 与
+                                 Fabric API 版本、mod 版本与归档名
 - gradlew / gradlew.bat          Gradle Wrapper 启动脚本
 - gradle/wrapper/*               Gradle Wrapper 9.8.2 配置与 jar
 - .gitignore                    构建产物忽略规则
 - LICENSE                       Apache License 2.0
-- README.md                     项目说明、配置、构建与 API 文档
+- README.md                     项目说明、配置、构建、API 与指令文档
 - FEATURES.md                   本文件：功能与验收要点
+- .github/workflows/ci.yml      GitHub Actions CI：JDK 21 构建与产物上传
 
 src/main/：
 - resources/fabric.mod.json     模组元数据、入口点与依赖约束
@@ -453,8 +462,8 @@ src/main/：
                                 服务端自签名证书（供客户端校验）
 - java/com/hongzhong/shizukubridge/lib/：
   * ShizukuBridgeLib.java        Fabric 主入口：选择桥接实现、加载配置、
-                                 启动/清理 HTTPS 服务、提供 getBridge 与
-                                 getHttpsServer
+                                 注册服务端指令、启动/清理 HTTPS 服务、
+                                 提供 getBridge 与 getHttpsServer
   * api/ISystemBridge.java      系统桥接接口：readFile / writeFile /
                                  playSystemSound / vibrate
   * impl/PcSystemBridge.java    默认实现：NIO 文件读写；提示音/震动仅日志
@@ -464,6 +473,19 @@ src/main/：
                                  HttpsServer 实现：TLS、2 线程池、请求读取、
                                  Token 常量时间校验、路由与统一 JSON 响应、
                                  清理与关停
+  * server/LocalBridgeHttpClient.java
+                                 测试指令用本地 HTTPS 客户端：校验证书、
+                                 复用 Token、返回状态码与响应体
+  * command/BridgeCommandTree.java
+                                 客户端/服务端共用的 /shizukubridge (/sbl)
+                                 指令树（status/version/hello/request/read/
+                                 write/sound/vibrate/start/stop/restart/selftest）
+  * command/BridgeTestActions.java
+                                 测试指令动作与完整自测流程
+  * command/ShizukuBridgeServerCommands.java
+                                 服务端指令注册（OP 权限等级 2）
+  * client/ShizukuBridgeClient.java
+                                 客户端入口：注册客户端指令
   * util/JsonUtil.java          轻量 JSON 解析与序列化（对象/数组/字符串/
                                  数字/布尔/null），无第三方依赖
   * util/PlatformUtil.java      基于 os.name 的 isAndroid / isWindows
@@ -473,8 +495,8 @@ src/main/：
 --------------------------------------------------------------------
 已完成的构建与测试：
 - ./gradlew build 通过（BUILD SUCCESSFUL）；
-- 生成 build/libs/shizukubridge-lib-1.0.0.jar 与
-  build/libs/shizukubridge-lib-1.0.0-sources.jar；
+- 生成 build/libs/shizukubridge-lib-1.1.0.jar 与
+  build/libs/shizukubridge-lib-1.1.0-sources.jar；
 - HTTPS 冒烟测试全部通过，覆盖：
   * Token 正确时 /api/hello 返回 200 与 data 字段；
   * Token 缺失/错误返回 401 unauthorized；
@@ -508,3 +530,24 @@ src/main/：
 - PcSystemBridge 文件读写不向游戏抛异常，readFile 失败返回 null，
   writeFile 失败返回 false；
 - PcSystemBridge 的提示音与震动仅记录日志，不产生真实设备效果。
+
+
+--------------------------------------------------------------------
+十三、游戏内测试指令与 CI
+--------------------------------------------------------------------
+- 指令根：/shizukubridge（别名 /sbl）；客户端在单人/多人游戏可直接执行，
+  服务端指令需要 OP 权限等级 2。
+- 子指令：
+  * status：显示版本、桥接实现、平台、Token 配置与服务状态；
+  * version：显示模组版本；
+  * hello：向本地 HTTPS 服务发起 POST /api/hello；
+  * request <path> [body]：自定义 POST 请求测试；
+  * read <path>：通过 ISystemBridge.readFile 读取并预览；
+  * write <path> <content>：通过 ISystemBridge.writeFile 写入 UTF-8 文本；
+  * sound <soundId>：调用 playSystemSound；
+  * vibrate <milliseconds>：调用 vibrate（0~60000 ms）；
+  * start / stop / restart：启动、停止或重启本地 HTTPS 服务；
+  * selftest：完整自测（Token、服务、文件往返、HTTPS 鉴权/参数错误、
+    writeFile/readFile/vibrate/playSystemSound 接口）。
+- GitHub Actions：.github/workflows/ci.yml 在 push/pull_request 时使用
+  Temurin JDK 21 运行 ./gradlew build --no-daemon，并上传 build/libs/*.jar。

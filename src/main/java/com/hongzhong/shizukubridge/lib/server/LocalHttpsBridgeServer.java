@@ -1,5 +1,6 @@
 package com.hongzhong.shizukubridge.lib.server;
 
+import com.hongzhong.shizukubridge.lib.ShizukuBridgeLib;
 import com.hongzhong.shizukubridge.lib.api.ISystemBridge;
 import com.hongzhong.shizukubridge.lib.util.JsonUtil;
 import com.hongzhong.shizukubridge.lib.util.PlatformUtil;
@@ -250,7 +251,7 @@ public final class LocalHttpsBridgeServer {
 
     private Map<String, Object> helloData() {
         Map<String, Object> data = new LinkedHashMap<>();
-        data.put("version", "1.0.0");
+        data.put("version", ShizukuBridgeLib.getVersion());
         data.put("service", "shizukubridge-lib");
         data.put("port", port);
         data.put("android", PlatformUtil.isAndroid());

@@ -23,6 +23,7 @@ ISystemBridge / PcSystemBridge
 
 - Minecraft `1.21.1`
 - Fabric Loader `0.20.1`（声明兼容 `>=0.16.0`）
+- Fabric API `0.116.18+1.21.1`（用于注册游戏内测试指令）
 - Java `21`
 - Gradle Wrapper `9.8.2`、Fabric Loom `1.17.21`（支持 JDK 21）
 
@@ -61,8 +62,8 @@ cd /data/data/com.termux/files/home/mc_mods_src/ShizukuBridgeLib
 
 产物：
 
-- `build/libs/shizukubridge-lib-1.0.0.jar`：可放入 `mods/` 的 Remapped 构建产物
-- `build/libs/shizukubridge-lib-1.0.0-sources.jar`：源码包
+- `build/libs/shizukubridge-lib-1.1.0.jar`：可放入 `mods/` 的 Remapped 构建产物
+- `build/libs/shizukubridge-lib-1.1.0-sources.jar`：源码包
 
 ## HTTPS API
 
@@ -96,13 +97,40 @@ curl --cacert /path/to/localhost.cer -X POST https://127.0.0.1:47110/api/hello \
   -d '{}'
 ```
 
+## 游戏内测试指令
+
+模组提供 `/shizukubridge`（别名 `/sbl`）测试指令。客户端在单人/多人游戏中可直接使用（无需开启作弊），服务端指令需要 OP 权限等级 2。
+
+| 指令 | 说明 |
+| --- | --- |
+| `/shizukubridge status` | 查看模组版本、桥接实现、平台信息、Token 配置状态与 HTTPS 服务状态 |
+| `/shizukubridge version` | 显示当前模组版本 |
+| `/shizukubridge hello` | 向本地 HTTPS 服务发起 `POST /api/hello` 并显示响应 |
+| `/shizukubridge request <path> [body]` | 向本地 HTTPS 服务发送自定义 POST 请求（body 省略时使用 `{}`） |
+| `/shizukubridge read <path>` | 通过 `ISystemBridge.readFile` 读取文件并显示大小与内容预览 |
+| `/shizukubridge write <path> <content>` | 通过 `ISystemBridge.writeFile` 写入 UTF-8 文本（自动创建父目录） |
+| `/shizukubridge sound <soundId>` | 调用 `ISystemBridge.playSystemSound` |
+| `/shizukubridge vibrate <milliseconds>` | 调用 `ISystemBridge.vibrate`（0~60000 ms） |
+| `/shizukubridge start` / `stop` / `restart` | 启动、停止或重启本地 HTTPS 服务（重启会重新加载配置） |
+| `/shizukubridge selftest` | 运行完整自测：Token/服务状态、文件读写往返、全部 HTTPS 接口与鉴权/参数错误校验 |
+
+示例：
+
+```text
+/sbl status
+/sbl selftest
+/sbl request /api/hello {}
+/sbl write config/shizukubridge-test.txt hello
+/sbl read config/shizukubridge-test.txt
+```
+
 ## 在模组中直接调用
 
-把 `shizukubridge-lib-1.0.0.jar` 放到你的模组项目的 `libs/` 目录并声明依赖：
+把 `shizukubridge-lib-1.1.0.jar` 放到你的模组项目的 `libs/` 目录并声明依赖：
 
 ```groovy
 dependencies {
-    modImplementation files("libs/shizukubridge-lib-1.0.0.jar")
+    modImplementation files("libs/shizukubridge-lib-1.1.0.jar")
 }
 ```
 
@@ -141,6 +169,14 @@ public class Example {
 - `PlatformUtil.isWindows()`：`os.name` 小写后以 `"windows"` 开头。
 - 部分移动端 JVM 启动器默认把 `os.name` 设为 `Linux`，需要 `-Dos.name=Android` 才能被识别为 Android。
 - `readFile(path)`：失败返回 `null`；`writeFile(path, data)`：自动创建父目录并覆盖写入，失败返回 `false`；不向游戏抛异常。
+
+## 持续集成（GitHub Actions）
+
+`.github/workflows/ci.yml` 会在 `push` 与 `pull_request` 时自动执行：
+
+- 使用 Temurin JDK 21 与 Gradle Wrapper 缓存；
+- 运行 `./gradlew build --no-daemon` 编译并打包；
+- 上传 `build/libs/*.jar` 构建产物。
 
 ## 许可证
 
