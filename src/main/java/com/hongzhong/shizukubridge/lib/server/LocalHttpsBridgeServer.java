@@ -23,7 +23,6 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
-import java.security.MessageDigest;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -55,7 +54,7 @@ public final class LocalHttpsBridgeServer {
 
     private final ISystemBridge bridge;
     private final int port;
-    private final String token;
+    private final TokenCredential credential;
 
     private HttpsServer server;
     private ExecutorService executor;
@@ -73,7 +72,10 @@ public final class LocalHttpsBridgeServer {
         }
         this.bridge = bridge;
         this.port = config.getPort();
-        this.token = config.getToken();
+        this.credential = config.getCredential();
+        if (this.credential == null) {
+            throw new IllegalArgumentException("token credential must not be null");
+        }
     }
 
     /**
@@ -353,10 +355,7 @@ public final class LocalHttpsBridgeServer {
         if (providedToken == null) {
             return false;
         }
-        return MessageDigest.isEqual(
-                providedToken.getBytes(StandardCharsets.UTF_8),
-                token.getBytes(StandardCharsets.UTF_8)
-        );
+        return credential.verify(providedToken);
     }
 
     private static String headerIgnoreCase(Headers headers, String name) {

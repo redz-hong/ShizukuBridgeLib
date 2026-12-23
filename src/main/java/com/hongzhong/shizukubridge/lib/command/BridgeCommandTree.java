@@ -99,8 +99,38 @@ public final class BridgeCommandTree {
                                 .executes(ctx -> BridgeTestActions.stop(feedback(ctx.getSource(), adapter))))
                         .then(LiteralArgumentBuilder.<S>literal("restart")
                                 .executes(ctx -> BridgeTestActions.restart(feedback(ctx.getSource(), adapter))))
+                        .then(LiteralArgumentBuilder.<S>literal("token")
+                                .executes(ctx -> BridgeTestActions.tokenStatus(feedback(ctx.getSource(), adapter)))
+                                .then(LiteralArgumentBuilder.<S>literal("status")
+                                        .executes(ctx -> BridgeTestActions.tokenStatus(
+                                                feedback(ctx.getSource(), adapter)
+                                        )))
+                                .then(LiteralArgumentBuilder.<S>literal("set")
+                                        .then(RequiredArgumentBuilder.<S, String>argument(
+                                                        "token",
+                                                        StringArgumentType.string()
+                                                )
+                                                .executes(ctx -> BridgeTestActions.tokenSet(
+                                                        feedback(ctx.getSource(), adapter),
+                                                        StringArgumentType.getString(ctx, "token")
+                                                ))))
+                                .then(LiteralArgumentBuilder.<S>literal("clear")
+                                        .executes(ctx -> BridgeTestActions.tokenClear(
+                                                feedback(ctx.getSource(), adapter)
+                                        ))))
                         .then(LiteralArgumentBuilder.<S>literal("selftest")
-                                .executes(ctx -> BridgeTestActions.selfTest(feedback(ctx.getSource(), adapter))))
+                                .executes(ctx -> BridgeTestActions.selfTest(
+                                        feedback(ctx.getSource(), adapter),
+                                        null
+                                ))
+                                .then(RequiredArgumentBuilder.<S, String>argument(
+                                                "token",
+                                                StringArgumentType.string()
+                                        )
+                                        .executes(ctx -> BridgeTestActions.selfTest(
+                                                feedback(ctx.getSource(), adapter),
+                                                StringArgumentType.getString(ctx, "token")
+                                        ))))
         );
 
         dispatcher.register(

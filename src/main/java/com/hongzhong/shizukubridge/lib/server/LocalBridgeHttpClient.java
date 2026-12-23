@@ -79,7 +79,19 @@ public final class LocalBridgeHttpClient {
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
 
             if (includeToken) {
-                String token = tokenOverride != null ? tokenOverride : BridgeServerConfig.load().getToken();
+                String token;
+                if (tokenOverride != null) {
+                    token = tokenOverride;
+                } else {
+                    BridgeServerConfig config = BridgeServerConfig.load();
+                    token = config.getToken();
+                    if (token == null || token.isBlank()) {
+                        throw new IOException(
+                                "No runtime token available (only salted hash is stored). "
+                                        + "Use /shizukubridge token set <token> first."
+                        );
+                    }
+                }
                 connection.setRequestProperty(HEADER_TOKEN, token == null ? "" : token);
             }
 

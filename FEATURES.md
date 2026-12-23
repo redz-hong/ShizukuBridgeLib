@@ -15,7 +15,7 @@ ShizukuBridgeLib —— 当前代码功能总结
 - 模组 ID：shizukubridge_lib
 - 包名：com.hongzhong.shizukubridge.lib
 - Maven group：com.hongzhong.shizukubridge.lib
-- 版本：mod_version 1.1.1
+- 版本：mod_version 1.2.0
 - 产物名：archives_base_name = shizukubridge-lib
 - Minecraft / Fabric / Java：
   * Minecraft 1.21.1
@@ -42,8 +42,8 @@ ShizukuBridgeLib —— 当前代码功能总结
     LICENSE_shizukubridge-lib。
 - 构建命令：./gradlew build
 - 产物：
-  * build/libs/shizukubridge-lib-1.1.1.jar（Remapped 构建产物）
-  * build/libs/shizukubridge-lib-1.1.1-sources.jar（源码包）
+  * build/libs/shizukubridge-lib-1.2.0.jar（Remapped 构建产物）
+  * build/libs/shizukubridge-lib-1.2.0-sources.jar（源码包）
 - 入口：com.hongzhong.shizukubridge.lib.ShizukuBridgeLib
   （实现 net.fabricmc.api.ModInitializer，声明于 fabric.mod.json 的
   entrypoints.main）；客户端入口
@@ -51,7 +51,7 @@ ShizukuBridgeLib —— 当前代码功能总结
   （实现 ClientModInitializer，声明于 entrypoints.client）
 - 公开静态成员：
   * MOD_ID = "shizukubridge_lib"
-  * VERSION = "1.1.1"
+  * VERSION = "1.2.0"
   * LOGGER（SLF4J Logger）
   * getBridge()：获取当前 ISystemBridge 实例
   * getHttpsServer()：获取 LocalHttpsBridgeServer 实例，未启动时为 null
@@ -151,27 +151,31 @@ ShizukuBridgeLib —— 当前代码功能总结
     （Path.of("config").toAbsolutePath()）；
   * 配置文件为普通文件时使用 Properties.load 读取，读取失败
     （IOException）忽略并继续尝试其他 Token 来源。
-- Token 读取优先级（从高到低）：
-  1. JVM 系统属性 -Dshizukubridge.token=...
-  2. 环境变量 SHIZUKUBRIDGE_TOKEN
-  3. 配置文件中的 token=...
-  4. 配置文件同目录下的 shizukubridge-token.txt（单行纯文本，trim）
-  5. 旧版 /data/data/com.hongzhong.shizukubridge/files/token.txt
-     （仅当当前进程有读取权限时，用于兼容旧版应用；当前版
-     ShizukuBridge 已改为 Android Keystore AES-256-GCM 加密保存并
-     删除旧明文文件，请从应用界面复制 Token 配置）
-  - 所有来源均忽略 null/空白值并 trim；
-  - 读取纯文本文件要求普通文件且可读，失败或 SecurityException 时忽略；
-  - 最终无有效 Token 时 token 为空字符串，hasToken() 返回 false。
+- Token 存储与读取：
+  * 持久化位置为配置目录下的特殊格式文件 .sbltoken（权限尽量设为
+    rw-------），只保存带随机盐的 PBKDF2-HMAC-SHA256 慢哈希：
+    SBLTOKEN1$PBKDF2WithHmacSHA256$210000$<saltBase64>$<hashBase64>
+  * 使用 16 字节安全随机盐、210000 次迭代、256 位输出与 SHA-256 混合，
+    校验使用 MessageDigest.isEqual 恒定时间比较；
+  * 配置文件 shizukubridge-lib.properties 不再保存明文 token；
+  * 游戏内 /shizukubridge token set <token> 或 ModMenu+Cloth Config
+    配置界面写入 .sbltoken，并在内存中保留本次会话明文用于本地测试；
+  * 系统属性 -Dshizukubridge.token=... / 环境变量 SHIZUKUBRIDGE_TOKEN
+    为最高优先级运行时覆盖；
+  * 旧版来源（属性文件 token=、同目录 shizukubridge-token.txt、应用私有
+    /data/data/com.hongzhong.shizukubridge/files/token.txt）在缺少
+    .sbltoken 时自动迁移为慢哈希，随后删除属性文件 token 字段与配置目录
+    旧 token txt（不修改应用私有文件）；
+  * 仅存哈希且无运行时明文时 getToken() 返回空字符串，
+    hasRuntimeToken() 为 false；HTTPS 服务仍可通过哈希校验 Token。
 - 端口读取优先级（从高到低）：
   1. JVM 系统属性 -Dshizukubridge.port=...
   2. 环境变量 SHIZUKUBRIDGE_PORT
   3. 配置文件中的 port=...
   - 解析为 int，仅接受 1~65535；非法、越界或空白继续尝试下一来源；
   - 全部不可用时回退默认端口 47110。
-- 配置示例：
+- 配置示例（仅端口，不再出现 token）：
   port=47110
-  token=从 ShizukuBridge 应用复制的 Token
 
 --------------------------------------------------------------------
 五、本地 HTTPS 服务端与统一协议
@@ -240,13 +244,13 @@ ShizukuBridgeLib —— 当前代码功能总结
 1. POST /api/hello
    - 请求体可空或 {}（非空时必须是 JSON 对象）；
    - 返回 data：
-     * version：ShizukuBridgeLib.getVersion()（当前为 "1.1.1"）
+     * version：ShizukuBridgeLib.getVersion()（当前为 "1.2.0"）
      * service："shizukubridge-lib"
      * port：配置的实际监听端口（整数）
      * android：PlatformUtil.isAndroid()（布尔）
      * windows：PlatformUtil.isWindows()（布尔）
    - 示例响应：
-     {"ok":true,"data":{"version":"1.1.1","service":"shizukubridge-lib",
+     {"ok":true,"data":{"version":"1.2.0","service":"shizukubridge-lib",
      "port":47110,"android":false,"windows":false}}
    - 客户端 ShizukuBridge 每 10 秒调用一次该接口做健康检查。
 
@@ -420,7 +424,7 @@ ShizukuBridgeLib —— 当前代码功能总结
 --------------------------------------------------------------------
 - schemaVersion：1
 - id：shizukubridge_lib
-- version："${version}"（构建时由 processResources 展开为 1.1.1）
+- version："${version}"（构建时由 processResources 展开为 1.2.0）
 - name：ShizukuBridge Lib
 - description：Fabric library mod providing a platform-aware system
   bridge API for ShizukuBridge.
@@ -431,11 +435,19 @@ ShizukuBridgeLib —— 当前代码功能总结
   com.hongzhong.shizukubridge.lib.ShizukuBridgeLib
 - entrypoints.client：
   com.hongzhong.shizukubridge.lib.client.ShizukuBridgeClient
+- entrypoints.modmenu：
+  com.hongzhong.shizukubridge.lib.client.ModMenuIntegration
 - depends：
   * fabricloader：">=0.16.0"
   * fabric-api："*"
   * minecraft："1.21.1"
   * java：">=21"
+- suggests（可选，不强制安装）：
+  * modmenu："*"
+  * cloth-config："*"
+- 可选集成：ModMenu 与 Cloth Config API 同时安装时提供游戏内配置界面
+  （端口与 Token，Token 只写入 .sbltoken 慢哈希）；未安装时不提供界面、
+  不影响核心功能；两者使用 modCompileOnly，不打包进本模组 JAR。
 - 无 mixins、无 accessWidener。
 - 构建 JAR 内容：
   * 编译后的全部类（含内部类）；
@@ -481,7 +493,11 @@ src/main/：
                                  Android 实现：复用文件读写；反射调用系统
                                  提示音与震动，失败回退日志
   * server/BridgeServerConfig.java
-                                 配置路径、Token 与端口加载、优先级处理
+                                 配置路径、端口加载；.sbltoken 慢哈希凭据
+                                 加载、旧明文迁移与清理、saveToken/savePort
+  * server/TokenCredential.java  PBKDF2-HMAC-SHA256 带盐慢哈希生成、解析与
+                                 恒定时间校验
+  * server/TokenFile.java        .sbltoken 特殊格式文件原子读写与权限限制
   * server/LocalHttpsBridgeServer.java
                                  HttpsServer 实现：TLS、2 线程池、请求读取、
                                  Token 常量时间校验、路由与统一 JSON 响应、
@@ -501,6 +517,10 @@ src/main/：
                                  客户端入口：注册声音播放器与客户端指令
   * client/ClientSoundPlayer.java
                                  通过 Minecraft SoundManager 播放 soundId
+  * client/ModMenuIntegration.java
+                                 ModMenu 可选入口（检查 cloth-config 后提供界面）
+  * client/ClothConfigScreenFactory.java
+                                 Cloth Config 配置界面：端口与 Token（仅存哈希）
   * util/JsonUtil.java          轻量 JSON 解析与序列化（对象/数组/字符串/
                                  数字/布尔/null），无第三方依赖
   * util/PlatformUtil.java      多信号 Android 检测与 Windows 检测（isAndroid/isWindows）
@@ -510,8 +530,8 @@ src/main/：
 --------------------------------------------------------------------
 已完成的构建与测试：
 - ./gradlew build 通过（BUILD SUCCESSFUL）；
-- 生成 build/libs/shizukubridge-lib-1.1.1.jar 与
-  build/libs/shizukubridge-lib-1.1.1-sources.jar；
+- 生成 build/libs/shizukubridge-lib-1.2.0.jar 与
+  build/libs/shizukubridge-lib-1.2.0-sources.jar；
 - HTTPS 冒烟测试全部通过，覆盖：
   * Token 正确时 /api/hello 返回 200 与 data 字段；
   * Token 缺失/错误返回 401 unauthorized；
@@ -563,7 +583,10 @@ src/main/：
   * sound <soundId>：调用 playSystemSound；
   * vibrate [milliseconds]：调用 vibrate（0~60000 ms，省略时默认 200 ms）；
   * start / stop / restart：启动、停止或重启本地 HTTPS 服务；
-  * selftest：完整自测（Token、服务、文件往返、HTTPS 鉴权/参数错误、
-    writeFile/readFile/vibrate/playSystemSound 接口）。
+  * token / token status / token set <token> / token clear：查看 Token
+    哈希文件状态、以慢哈希写入 Token、删除 Token 文件；
+  * selftest [token]：完整自测（Token、服务、文件往返、HTTPS 鉴权/参数错误、
+    writeFile/readFile/vibrate/playSystemSound 接口）；仅存哈希时可临时传
+    Token 参数完成需要鉴权的接口测试。
 - GitHub Actions：.github/workflows/ci.yml 在 push/pull_request 时使用
   Temurin JDK 21 运行 ./gradlew build --no-daemon，并上传 build/libs/*.jar。

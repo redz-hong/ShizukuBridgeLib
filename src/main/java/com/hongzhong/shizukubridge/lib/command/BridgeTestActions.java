@@ -45,7 +45,9 @@ public final class BridgeTestActions {
                 + ", windows=" + PlatformUtil.isWindows());
         feedback.info("config=" + config.getConfigFile()
                 + ", tokenConfigured=" + config.hasToken()
+                + ", runtimeTokenAvailable=" + config.hasRuntimeToken()
                 + ", configuredPort=" + config.getPort());
+        feedback.info("tokenFile=" + config.getTokenFile());
         if (running) {
             feedback.success("server=running at https://" + LocalHttpsBridgeServer.HOST
                     + ":" + server.getPort());
@@ -53,6 +55,61 @@ public final class BridgeTestActions {
             feedback.error("server=stopped");
         }
         return running ? 1 : 0;
+    }
+
+
+    public static int tokenStatus(Feedback feedback) {
+        BridgeServerConfig config = BridgeServerConfig.load();
+        Path tokenFile = config.getTokenFile();
+        feedback.info("tokenFile=" + tokenFile);
+        feedback.info("tokenHashPresent=" + config.hasToken()
+                + ", runtimeTokenAvailable=" + config.hasRuntimeToken());
+        if (!config.hasToken()) {
+            feedback.error("No token configured. Use /shizukubridge token set <token>");
+            return 0;
+        }
+        feedback.success("Token is stored as a salted PBKDF2 hash (no plaintext in config)");
+        return 1;
+    }
+
+    public static int tokenSet(Feedback feedback, String token) {
+        if (token == null || token.isBlank()) {
+            feedback.error("Token must not be blank");
+            return 0;
+        }
+        try {
+            boolean wasRunning = ShizukuBridgeLib.getHttpsServer() != null
+                    && ShizukuBridgeLib.getHttpsServer().isRunning();
+            Path tokenFile = BridgeServerConfig.saveToken(token.trim());
+            if (wasRunning) {
+                ShizukuBridgeLib.stopHttpsServer();
+                ShizukuBridgeLib.startHttpsServer();
+            }
+            feedback.success("Token saved as salted PBKDF2 hash in " + tokenFile);
+            feedback.info("Legacy plaintext token entries were removed; server restarted=" + wasRunning);
+            return 1;
+        } catch (Throwable t) {
+            feedback.error("Failed to save token: " + describe(t));
+            return 0;
+        }
+    }
+
+    public static int tokenClear(Feedback feedback) {
+        try {
+            boolean deleted = BridgeServerConfig.clearToken();
+            boolean wasRunning = ShizukuBridgeLib.getHttpsServer() != null
+                    && ShizukuBridgeLib.getHttpsServer().isRunning();
+            if (wasRunning) {
+                ShizukuBridgeLib.stopHttpsServer();
+            }
+            feedback.success(deleted
+                    ? "Token hash file removed; HTTPS bridge stopped=" + wasRunning
+                    : "No token hash file existed; HTTPS bridge stopped=" + wasRunning);
+            return 1;
+        } catch (Throwable t) {
+            feedback.error("Failed to clear token: " + describe(t));
+            return 0;
+        }
     }
 
     public static int version(Feedback feedback) {
@@ -147,18 +204,27 @@ public final class BridgeTestActions {
         return start(feedback);
     }
 
-    public static int selfTest(Feedback feedback) {
+    public static int selfTest(Feedback feedback, String tokenOverride) {
         int[] counters = new int[2]; // 0 = passed, 1 = failed
         feedback.info("Running ShizukuBridge Lib self-test...");
 
         BridgeServerConfig config = BridgeServerConfig.load();
         check(feedback, counters, "token configured", config.hasToken(),
-                "config=" + config.getConfigFile());
+                "tokenFile=" + config.getTokenFile());
 
         LocalHttpsBridgeServer server = ShizukuBridgeLib.getHttpsServer();
         boolean serverRunning = server != null && server.isRunning();
         check(feedback, counters, "HTTPS server running", serverRunning,
                 serverRunning ? "port=" + server.getPort() : "server is stopped; run /shizukubridge start");
+
+        String runtimeToken = tokenOverride != null ? tokenOverride : config.getToken();
+        boolean hasRuntimeToken = runtimeToken != null && !runtimeToken.isBlank();
+        if (serverRunning) {
+            check(feedback, counters, "runtime token available for HTTP tests", hasRuntimeToken,
+                    hasRuntimeToken
+                            ? "provided/session token available"
+                            : "use /shizukubridge token set <token> or /shizukubridge selftest <token>");
+        }
 
         ISystemBridge bridge = ShizukuBridgeLib.getBridge();
         check(feedback, counters, "bridge available", bridge != null,
@@ -197,9 +263,6 @@ public final class BridgeTestActions {
             }
 
             if (serverRunning) {
-                checkHttp(feedback, counters, "POST /api/hello",
-                        LocalBridgeHttpClient.post("/api/hello", "{}"), 200, "\"ok\":true");
-
                 checkHttp(feedback, counters, "POST /api/hello without token",
                         LocalBridgeHttpClient.request("POST", "/api/hello", "{}", false, null),
                         401, "unauthorized");
@@ -208,48 +271,76 @@ public final class BridgeTestActions {
                         LocalBridgeHttpClient.request("POST", "/api/hello", "{}", true, "wrong-token"),
                         401, "unauthorized");
 
-                checkHttp(feedback, counters, "POST /api/hello invalid JSON",
-                        LocalBridgeHttpClient.post("/api/hello", "{not-json"),
-                        400, "invalid_json");
+                if (hasRuntimeToken) {
+                    String token = runtimeToken;
+                    checkHttp(feedback, counters, "POST /api/hello",
+                            LocalBridgeHttpClient.request("POST", "/api/hello", "{}", true, token),
+                            200, "\"ok\":true");
 
-                checkHttp(feedback, counters, "GET /api/hello rejected",
-                        LocalBridgeHttpClient.request("GET", "/api/hello", null, true, null),
-                        405, "method_not_allowed");
+                    checkHttp(feedback, counters, "POST /api/hello invalid JSON",
+                            LocalBridgeHttpClient.request("POST", "/api/hello", "{not-json", true, token),
+                            400, "invalid_json");
 
-                checkHttp(feedback, counters, "POST /api/unknown",
-                        LocalBridgeHttpClient.post("/api/unknown", "{}"),
-                        404, "not_found");
+                    checkHttp(feedback, counters, "GET /api/hello rejected",
+                            LocalBridgeHttpClient.request("GET", "/api/hello", null, true, token),
+                            405, "method_not_allowed");
 
-                String quotedPath = quoteJson(tempFile.toString());
-                String encodedSample = Base64.getEncoder().encodeToString(sample);
-                checkHttp(feedback, counters, "POST /api/writeFile",
-                        LocalBridgeHttpClient.post(
-                                "/api/writeFile",
-                                "{\"path\":" + quotedPath + ",\"data\":\"" + encodedSample + "\"}"
-                        ),
-                        200, "\"written\":true");
+                    checkHttp(feedback, counters, "POST /api/unknown",
+                            LocalBridgeHttpClient.request("POST", "/api/unknown", "{}", true, token),
+                            404, "not_found");
 
-                checkHttp(feedback, counters, "POST /api/readFile",
-                        LocalBridgeHttpClient.post(
-                                "/api/readFile",
-                                "{\"path\":" + quotedPath + "}"
-                        ),
-                        200, "\"content\":\"" + encodedSample + "\"");
+                    String quotedPath = quoteJson(tempFile.toString());
+                    String encodedSample = Base64.getEncoder().encodeToString(sample);
+                    checkHttp(feedback, counters, "POST /api/writeFile",
+                            LocalBridgeHttpClient.request(
+                                    "POST",
+                                    "/api/writeFile",
+                                    "{\"path\":" + quotedPath + ",\"data\":\"" + encodedSample + "\"}",
+                                    true,
+                                    token
+                            ),
+                            200, "\"written\":true");
 
-                checkHttp(feedback, counters, "POST /api/playSystemSound",
-                        LocalBridgeHttpClient.post(
-                                "/api/playSystemSound",
-                                "{\"soundId\":\"block.note_block.bell\"}"
-                        ),
-                        200, "\"played\":true");
+                    checkHttp(feedback, counters, "POST /api/readFile",
+                            LocalBridgeHttpClient.request(
+                                    "POST",
+                                    "/api/readFile",
+                                    "{\"path\":" + quotedPath + "}",
+                                    true,
+                                    token
+                            ),
+                            200, "\"content\":\"" + encodedSample + "\"");
 
-                checkHttp(feedback, counters, "POST /api/vibrate",
-                        LocalBridgeHttpClient.post("/api/vibrate", "{\"milliseconds\":100}"),
-                        200, "\"vibrated\":true");
+                    checkHttp(feedback, counters, "POST /api/playSystemSound",
+                            LocalBridgeHttpClient.request(
+                                    "POST",
+                                    "/api/playSystemSound",
+                                    "{\"soundId\":\"block.note_block.bell\"}",
+                                    true,
+                                    token
+                            ),
+                            200, "\"played\":true");
 
-                checkHttp(feedback, counters, "POST /api/vibrate rejects out-of-range",
-                        LocalBridgeHttpClient.post("/api/vibrate", "{\"milliseconds\":60001}"),
-                        400, "invalid_milliseconds");
+                    checkHttp(feedback, counters, "POST /api/vibrate",
+                            LocalBridgeHttpClient.request(
+                                    "POST",
+                                    "/api/vibrate",
+                                    "{\"milliseconds\":100}",
+                                    true,
+                                    token
+                            ),
+                            200, "\"vibrated\":true");
+
+                    checkHttp(feedback, counters, "POST /api/vibrate rejects out-of-range",
+                            LocalBridgeHttpClient.request(
+                                    "POST",
+                                    "/api/vibrate",
+                                    "{\"milliseconds\":60001}",
+                                    true,
+                                    token
+                            ),
+                            400, "invalid_milliseconds");
+                }
             }
         } catch (Throwable t) {
             check(feedback, counters, "self-test unexpected exception", false, describe(t));

@@ -30,21 +30,27 @@ ISystemBridge / AndroidSystemBridge（Android） / PcSystemBridge（PC）
 ## 配置 Token 与端口
 
 1. 安装并打开 **ShizukuBridge** 应用，点击「复制 Token」。
-2. 将 Token 写入 Fabric 配置目录下的 `config/shizukubridge-lib.properties`：
+2. 通过以下任一方式设置 Token（**不会**把明文 Token 写入 `shizukubridge-lib.properties`）：
+   - 游戏内指令：`/shizukubridge token set <token>`（推荐，保存后自动重启服务）
+   - 同时安装 **ModMenu** + **Cloth Config API** 时：在 ModMenu 中打开本模组配置界面填写 Token 与端口
+   - 旧版 `shizukubridge-lib.properties` 中的 `token=` 或 `config/shizukubridge-token.txt` 会在首次启动时自动迁移
+   - JVM 系统属性 `-Dshizukubridge.token=<token>` 或环境变量 `SHIZUKUBRIDGE_TOKEN`（临时/启动器配置用）
 
-```properties
-port=47110
-token=从 ShizukuBridge 应用复制的 Token
+Token 会保存为配置目录下的特殊格式文件 `config/.sbltoken`（权限尽量限制为 `rw-------`）：
+
+```text
+# ShizukuBridge Lib token credential (salted PBKDF2 hash, NOT plaintext token)
+SBLTOKEN1$PBKDF2WithHmacSHA256$210000$<随机盐 Base64>$<慢哈希 Base64>
 ```
 
-也支持以下方式（优先级从高到低）：
+- 使用随机 16 字节盐 + PBKDF2-HMAC-SHA256（210000 次迭代）慢哈希，校验时使用恒定时间比较。
+- 配置文件中只保留 `port=47110`；首次迁移时会自动删除属性文件里的 `token=` 以及旧的 `shizukubridge-token.txt`。
+- 系统属性优先级高于 `.sbltoken`，环境变量 `SHIZUKUBRIDGE_PORT` / `-Dshizukubridge.port` 可覆盖端口。
+- 仅存哈希时，为保护 Token，游戏内本地 HTTPS 测试指令需要本次会话通过 `/shizukubridge token set` 输入过 Token，或使用 `/shizukubridge selftest <token>` 临时提供。
 
-- JVM 系统属性：`-Dshizukubridge.token=<token>`、`-Dshizukubridge.port=47110`
-- 环境变量：`SHIZUKUBRIDGE_TOKEN`、`SHIZUKUBRIDGE_PORT`
-- 纯文本 Token 文件：`config/shizukubridge-token.txt`（只写一行 Token）
-- 旧版 ShizukuBridge 应用私有明文 Token 文件（仅当当前进程有权限访问时，用于兼容旧版应用）：`/data/data/com.hongzhong.shizukubridge/files/token.txt`
+> 当前版 ShizukuBridge 已使用 Android Keystore AES-256-GCM 加密保存 Token（并删除迁移后的旧明文 `token.txt`），请通过应用界面「复制 Token」后在游戏内或配置界面设置。
 
-> 当前版 ShizukuBridge 已使用 Android Keystore AES-256-GCM 加密保存 Token（并删除迁移后的旧明文 `token.txt`），请通过应用界面「复制 Token」后写入配置或 Token 文件。
+> **可选模组支持**：未安装 ModMenu 或 Cloth Config API 时，不提供游戏内配置界面，模组功能不受影响；两者同时安装时，ModMenu 的模组列表中会出现配置按钮。两者均为 `modCompileOnly` 可选集成，不会被打包进本模组 JAR，也不作为必需依赖。
 
 > 文件读写使用 `java.nio.file`。客户端下 `playSystemSound` 优先通过 Minecraft 声音系统播放合法声音 ID；
 > Android 端 `AndroidSystemBridge` 会尝试通过反射调用系统 `Vibrator` / `RingtoneManager`，若当前运行时无法访问 Android 框架则降级为日志输出；
@@ -64,8 +70,8 @@ cd /data/data/com.termux/files/home/mc_mods_src/ShizukuBridgeLib
 
 产物：
 
-- `build/libs/shizukubridge-lib-1.1.1.jar`：可放入 `mods/` 的 Remapped 构建产物
-- `build/libs/shizukubridge-lib-1.1.1-sources.jar`：源码包
+- `build/libs/shizukubridge-lib-1.2.0.jar`：可放入 `mods/` 的 Remapped 构建产物
+- `build/libs/shizukubridge-lib-1.2.0-sources.jar`：源码包
 
 ## HTTPS API
 
@@ -114,7 +120,10 @@ curl --cacert /path/to/localhost.cer -X POST https://127.0.0.1:47110/api/hello \
 | `/shizukubridge sound <soundId>` | 调用 `ISystemBridge.playSystemSound` |
 | `/shizukubridge vibrate [milliseconds]` | 调用 `ISystemBridge.vibrate`（0~60000 ms，省略时默认 200 ms） |
 | `/shizukubridge start` / `stop` / `restart` | 启动、停止或重启本地 HTTPS 服务（重启会重新加载配置） |
-| `/shizukubridge selftest` | 运行完整自测：Token/服务状态、文件读写往返、全部 HTTPS 接口与鉴权/参数错误校验 |
+| `/shizukubridge token [status]` | 查看 Token 哈希文件与当前会话 Token 状态 |
+| `/shizukubridge token set <token>` | 将 Token 以带盐 PBKDF2 慢哈希写入 `.sbltoken`，清理旧明文并重启服务 |
+| `/shizukubridge token clear` | 删除 `.sbltoken` 并停止服务 |
+| `/shizukubridge selftest [token]` | 运行完整自测：Token/服务状态、文件读写往返、全部 HTTPS 接口与鉴权/参数错误校验；仅存哈希时可临时附带 Token 参数 |
 
 示例：
 
@@ -128,11 +137,11 @@ curl --cacert /path/to/localhost.cer -X POST https://127.0.0.1:47110/api/hello \
 
 ## 在模组中直接调用
 
-把 `shizukubridge-lib-1.1.1.jar` 放到你的模组项目的 `libs/` 目录并声明依赖：
+把 `shizukubridge-lib-1.2.0.jar` 放到你的模组项目的 `libs/` 目录并声明依赖：
 
 ```groovy
 dependencies {
-    modImplementation files("libs/shizukubridge-lib-1.1.1.jar")
+    modImplementation files("libs/shizukubridge-lib-1.2.0.jar")
 }
 ```
 
@@ -162,7 +171,11 @@ public class Example {
 | `ISystemBridge` | `src/main/java/com/hongzhong/shizukubridge/lib/api/ISystemBridge.java` | 核心接口：`readFile` / `writeFile` / `playSystemSound` / `vibrate` |
 | `PcSystemBridge` | `src/main/java/com/hongzhong/shizukubridge/lib/impl/PcSystemBridge.java` | PC 实现：`java.nio.file` 文件读写；振动仅记录日志；提示音优先使用客户端声音播放器 |
 | `AndroidSystemBridge` | `src/main/java/com/hongzhong/shizukubridge/lib/impl/AndroidSystemBridge.java` | Android 实现：复用文件读写；反射调用系统提示音与震动，失败时降级日志 |
-| `BridgeServerConfig` | `src/main/java/com/hongzhong/shizukubridge/lib/server/BridgeServerConfig.java` | 读取 Token 与端口配置 |
+| `BridgeServerConfig` | `src/main/java/com/hongzhong/shizukubridge/lib/server/BridgeServerConfig.java` | 加载 `.sbltoken` 哈希凭据与端口配置，迁移/清理旧版明文 Token |
+| `TokenCredential` | `src/main/java/com/hongzhong/shizukubridge/lib/server/TokenCredential.java` | 带盐 PBKDF2-SHA256 慢哈希生成、序列化与恒定时间校验 |
+| `TokenFile` | `src/main/java/com/hongzhong/shizukubridge/lib/server/TokenFile.java` | `.sbltoken` 特殊格式文件读写与权限限制 |
+| `ModMenuIntegration` | `src/main/java/com/hongzhong/shizukubridge/lib/client/ModMenuIntegration.java` | ModMenu 可选入口；仅在 ModMenu 与 Cloth Config 同时安装时提供配置界面 |
+| `ClothConfigScreenFactory` | `src/main/java/com/hongzhong/shizukubridge/lib/client/ClothConfigScreenFactory.java` | Cloth Config 可选配置界面：端口与 Token（Token 只写入慢哈希文件） |
 | `LocalHttpsBridgeServer` | `src/main/java/com/hongzhong/shizukubridge/lib/server/LocalHttpsBridgeServer.java` | `com.sun.net.httpserver.HttpsServer` 实现：TLS、Token 常量时间校验、路由与 JSON 响应 |
 | `JsonUtil` | `src/main/java/com/hongzhong/shizukubridge/lib/util/JsonUtil.java` | 无额外依赖的轻量 JSON 编解码 |
 

@@ -15,6 +15,9 @@
     ],
     "client": [
       "com.hongzhong.shizukubridge.lib.client.ShizukuBridgeClient"
+    ],
+    "modmenu": [
+      "com.hongzhong.shizukubridge.lib.client.ModMenuIntegration"
     ]
   },
   "depends": {
@@ -22,5 +25,9 @@
     "fabric-api": "*",
     "minecraft": "1.21.1",
     "java": ">=21"
+  },
+  "suggests": {
+    "modmenu": "*",
+    "cloth-config": "*"
   }
 }
