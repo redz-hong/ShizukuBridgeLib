@@ -298,7 +298,7 @@ public final class LocalHttpsBridgeServer {
 
     private Response handlePlaySystemSound(Map<String, Object> json) {
         String soundId = JsonUtil.getString(json, "soundId");
-        if (soundId == null) {
+        if (soundId == null || soundId.isBlank()) {
             return new Response(400, error("missing_sound_id"));
         }
         bridge.playSystemSound(soundId);

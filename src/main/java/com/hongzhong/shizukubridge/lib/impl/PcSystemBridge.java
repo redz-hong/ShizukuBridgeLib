@@ -42,6 +42,10 @@ public final class PcSystemBridge implements ISystemBridge {
         try {
             handler.accept(soundId);
             return true;
+        } catch (IllegalArgumentException e) {
+            // 播放器判定 soundId 非法或未注册属于正常回退路径，不输出警告堆栈
+            LOGGER.debug("Registered sound handler rejected soundId={}: {}", soundId, e.getMessage());
+            return false;
         } catch (Throwable t) {
             LOGGER.warn("Registered sound handler failed for soundId={}", soundId, t);
             return false;

@@ -52,8 +52,8 @@ SBLTOKEN1$PBKDF2WithHmacSHA256$210000$<随机盐 Base64>$<慢哈希 Base64>
 
 > **可选模组支持**：未安装 ModMenu 或 Cloth Config API 时，不提供游戏内配置界面，模组功能不受影响；两者同时安装时，ModMenu 的模组列表中会出现配置按钮。两者均为 `modCompileOnly` 可选集成，不会被打包进本模组 JAR，也不作为必需依赖。
 
-> 文件读写使用 `java.nio.file`。客户端下 `playSystemSound` 优先通过 Minecraft 声音系统播放合法声音 ID；
-> Android 端 `AndroidSystemBridge` 会优先通过反射调用系统 `Vibrator` / `RingtoneManager`，在 FCL/Pojav 等独立 JVM 运行时无法访问 Android 框架时会回退调用系统 `cmd vibrator_manager` / `cmd vibrator` 命令，仍失败则降级为日志输出；
+> 文件读写使用 `java.nio.file`。客户端下 `playSystemSound` 会把合法 Minecraft 声音 ID 与常见系统提示音别名（`notification` / `alarm` / `ringtone` 等）通过 Minecraft 声音系统播放，并用 `Registries.SOUND_EVENT` 校验后再播放；
+> Android 端 `AndroidSystemBridge` 按分层实现：震动优先反射 `VibratorManager` / `Vibrator`（校验 `hasVibrator` / `canVibrate`，使用 `VibrationEffect`），在 FCL/Pojav 等独立 JVM 运行时无法访问 Android 框架时异步回退执行系统 `cmd vibrator_manager synced oneshot` / `cmd vibrator vibrate` 命令（带超时与输出检查）；提示音优先 Minecraft 声音系统，其次反射 `RingtoneManager`，仍不可用时回退到按提示音类型映射的原版声音事件，最后才降级为日志；
 > PC 端震动仍仅记录日志。
 
 ## Termux 构建
@@ -70,8 +70,8 @@ cd /data/data/com.termux/files/home/mc_mods_src/ShizukuBridgeLib
 
 产物：
 
-- `build/libs/shizukubridge-lib-1.2.1.jar`：可放入 `mods/` 的 Remapped 构建产物
-- `build/libs/shizukubridge-lib-1.2.1-sources.jar`：源码包
+- `build/libs/shizukubridge-lib-1.2.2.jar`：可放入 `mods/` 的 Remapped 构建产物
+- `build/libs/shizukubridge-lib-1.2.2-sources.jar`：源码包
 
 ## HTTPS API
 
@@ -137,11 +137,11 @@ curl --cacert /path/to/localhost.cer -X POST https://127.0.0.1:47110/api/hello \
 
 ## 在模组中直接调用
 
-把 `shizukubridge-lib-1.2.1.jar` 放到你的模组项目的 `libs/` 目录并声明依赖：
+把 `shizukubridge-lib-1.2.2.jar` 放到你的模组项目的 `libs/` 目录并声明依赖：
 
 ```groovy
 dependencies {
-    modImplementation files("libs/shizukubridge-lib-1.2.1.jar")
+    modImplementation files("libs/shizukubridge-lib-1.2.2.jar")
 }
 ```
 
@@ -170,7 +170,8 @@ public class Example {
 | `PlatformUtil` | `src/main/java/com/hongzhong/shizukubridge/lib/util/PlatformUtil.java` | 综合 `os.name`、JVM 名称、Android 环境变量与系统目录的 `isAndroid()` / `isWindows()` |
 | `ISystemBridge` | `src/main/java/com/hongzhong/shizukubridge/lib/api/ISystemBridge.java` | 核心接口：`readFile` / `writeFile` / `playSystemSound` / `vibrate` |
 | `PcSystemBridge` | `src/main/java/com/hongzhong/shizukubridge/lib/impl/PcSystemBridge.java` | PC 实现：`java.nio.file` 文件读写；振动仅记录日志；提示音优先使用客户端声音播放器 |
-| `AndroidSystemBridge` | `src/main/java/com/hongzhong/shizukubridge/lib/impl/AndroidSystemBridge.java` | Android 实现：复用文件读写；反射调用系统提示音与震动，独立 JVM 下震动回退系统命令，失败时降级日志 |
+| `AndroidSystemBridge` | `src/main/java/com/hongzhong/shizukubridge/lib/impl/AndroidSystemBridge.java` | Android 实现：复用文件读写；提示音按 Minecraft 声音→RingtoneManager→原版声音兜底，震动按 Android 框架→异步 cmd 命令分层生效，失败降级日志 |
+| `ClientSoundPlayer` | `src/main/java/com/hongzhong/shizukubridge/lib/client/ClientSoundPlayer.java` | 解析 Minecraft 声音 ID 与常见系统提示音别名，校验注册表后通过客户端声音系统播放 |
 | `BridgeServerConfig` | `src/main/java/com/hongzhong/shizukubridge/lib/server/BridgeServerConfig.java` | 加载 `.sbltoken` 哈希凭据与端口配置，迁移/清理旧版明文 Token |
 | `TokenCredential` | `src/main/java/com/hongzhong/shizukubridge/lib/server/TokenCredential.java` | 带盐 PBKDF2-SHA256 慢哈希生成、序列化与恒定时间校验 |
 | `TokenFile` | `src/main/java/com/hongzhong/shizukubridge/lib/server/TokenFile.java` | `.sbltoken` 特殊格式文件读写与权限限制 |
