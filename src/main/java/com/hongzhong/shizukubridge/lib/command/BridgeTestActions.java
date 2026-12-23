@@ -3,6 +3,7 @@ package com.hongzhong.shizukubridge.lib.command;
 import com.hongzhong.shizukubridge.lib.ShizukuBridgeLib;
 import com.hongzhong.shizukubridge.lib.api.ISystemBridge;
 import com.hongzhong.shizukubridge.lib.server.BridgeServerConfig;
+import com.hongzhong.shizukubridge.lib.server.ClientCommandQueue;
 import com.hongzhong.shizukubridge.lib.server.LocalBridgeHttpClient;
 import com.hongzhong.shizukubridge.lib.server.LocalHttpsBridgeServer;
 import com.hongzhong.shizukubridge.lib.util.PlatformUtil;
@@ -49,8 +50,11 @@ public final class BridgeTestActions {
                 + ", configuredPort=" + config.getPort());
         feedback.info("tokenFile=" + config.getTokenFile());
         if (running) {
+            ClientCommandQueue queue = server.getCommandQueue();
             feedback.success("server=running at https://" + LocalHttpsBridgeServer.HOST
                     + ":" + server.getPort());
+            feedback.info("clientCommands: pending=" + queue.pendingCount()
+                    + ", inFlight=" + queue.inFlightCount());
         } else {
             feedback.error("server=stopped");
         }
@@ -168,15 +172,46 @@ public final class BridgeTestActions {
     }
 
     public static int playSound(Feedback feedback, String soundId) {
-        ShizukuBridgeLib.getBridge().playSystemSound(soundId);
-        feedback.success("playSystemSound called: " + soundId);
+        if (soundId == null || soundId.isBlank()) {
+            feedback.error("soundId must not be blank");
+            return 0;
+        }
+        ClientCommandQueue queue = activeCommandQueue(feedback);
+        if (queue == null) {
+            return 0;
+        }
+        ClientCommandQueue.Command command = queue.enqueuePlaySystemSound(soundId);
+        if (command == null) {
+            feedback.error("Command queue is full; wait for the Android client to poll");
+            return 0;
+        }
+        feedback.success("playSystemSound queued for ShizukuBridge client: id="
+                + command.id() + ", soundId=" + soundId.trim());
         return 1;
     }
 
     public static int vibrate(Feedback feedback, int milliseconds) {
-        ShizukuBridgeLib.getBridge().vibrate(milliseconds);
-        feedback.success("vibrate called: " + milliseconds + " ms");
+        ClientCommandQueue queue = activeCommandQueue(feedback);
+        if (queue == null) {
+            return 0;
+        }
+        ClientCommandQueue.Command command = queue.enqueueVibrate(milliseconds);
+        if (command == null) {
+            feedback.error("Command queue is full; wait for the Android client to poll");
+            return 0;
+        }
+        feedback.success("vibrate queued for ShizukuBridge client: id="
+                + command.id() + ", milliseconds=" + milliseconds);
         return 1;
+    }
+
+    private static ClientCommandQueue activeCommandQueue(Feedback feedback) {
+        LocalHttpsBridgeServer server = ShizukuBridgeLib.getHttpsServer();
+        if (server == null || !server.isRunning()) {
+            feedback.error("HTTPS bridge is not running; start it with /shizukubridge start");
+            return null;
+        }
+        return server.getCommandQueue();
     }
 
     public static int start(Feedback feedback) {
@@ -249,17 +284,12 @@ public final class BridgeTestActions {
             check(feedback, counters, "bridge.readFile missing returns null", missing == null,
                     "result=" + (missing == null ? "null" : missing.length + " bytes"));
 
-            try {
-                bridge.playSystemSound("block.note_block.bell");
-                check(feedback, counters, "bridge.playSystemSound", true, "no exception");
-            } catch (Throwable t) {
-                check(feedback, counters, "bridge.playSystemSound", false, describe(t));
-            }
-            try {
-                bridge.vibrate(100L);
-                check(feedback, counters, "bridge.vibrate", true, "no exception");
-            } catch (Throwable t) {
-                check(feedback, counters, "bridge.vibrate", false, describe(t));
+            if (serverRunning) {
+                LocalHttpsBridgeServer currentServer = ShizukuBridgeLib.getHttpsServer();
+                ClientCommandQueue queue = currentServer == null ? null : currentServer.getCommandQueue();
+                check(feedback, counters, "client command queue available", queue != null,
+                        queue == null ? "queue unavailable" : "pending=" + queue.pendingCount()
+                                + ", inFlight=" + queue.inFlightCount());
             }
 
             if (serverRunning) {
@@ -311,7 +341,7 @@ public final class BridgeTestActions {
                             ),
                             200, "\"content\":\"" + encodedSample + "\"");
 
-                    checkHttp(feedback, counters, "POST /api/playSystemSound",
+                    checkHttp(feedback, counters, "POST /api/playSystemSound queues client command",
                             LocalBridgeHttpClient.request(
                                     "POST",
                                     "/api/playSystemSound",
@@ -319,9 +349,9 @@ public final class BridgeTestActions {
                                     true,
                                     token
                             ),
-                            200, "\"played\":true");
+                            200, "\"queued\":true");
 
-                    checkHttp(feedback, counters, "POST /api/vibrate",
+                    checkHttp(feedback, counters, "POST /api/vibrate queues client command",
                             LocalBridgeHttpClient.request(
                                     "POST",
                                     "/api/vibrate",
@@ -329,7 +359,7 @@ public final class BridgeTestActions {
                                     true,
                                     token
                             ),
-                            200, "\"vibrated\":true");
+                            200, "\"queued\":true");
 
                     checkHttp(feedback, counters, "POST /api/vibrate rejects out-of-range",
                             LocalBridgeHttpClient.request(
@@ -340,6 +370,26 @@ public final class BridgeTestActions {
                                     token
                             ),
                             400, "invalid_milliseconds");
+
+                    checkHttp(feedback, counters, "POST /api/commands/poll rejects invalid max",
+                            LocalBridgeHttpClient.request(
+                                    "POST",
+                                    "/api/commands/poll",
+                                    "{\"max\":0}",
+                                    true,
+                                    token
+                            ),
+                            400, "invalid_max");
+
+                    checkHttp(feedback, counters, "POST /api/commands/result rejects unknown command",
+                            LocalBridgeHttpClient.request(
+                                    "POST",
+                                    "/api/commands/result",
+                                    "{\"id\":\"missing\",\"ok\":false,\"status\":503}",
+                                    true,
+                                    token
+                            ),
+                            404, "unknown_command");
                 }
             }
         } catch (Throwable t) {

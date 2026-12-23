@@ -5,13 +5,16 @@
 ## 工作方式
 
 ```text
-ShizukuBridge Android 客户端（HTTPS 客户端）
+ShizukuBridge Android 客户端（HTTPS 客户端，不监听端口）
         │  POST https://127.0.0.1:47110/api/...
         │  X-Bridge-Token: <ShizukuBridge 应用提供的 Token>
         ▼
 ShizukuBridgeLib 本地 HTTPS 服务器（默认 127.0.0.1:47110）
-        ▼
-ISystemBridge / AndroidSystemBridge（Android） / PcSystemBridge（PC）
+        │
+        ├─▶ /api/vibrate、/api/playSystemSound、/api/commands/*：
+        │     震动/提示音等设备命令进入服务端内存队列，由 Android 客户端
+        │     轮询并在设备上执行，随后回传执行结果
+        └─▶ /api/readFile、/api/writeFile 等：调用 ISystemBridge 执行文件读写
 ```
 
 - 默认端口：`47110`（与旧版 ShizukuBridge 应用监听端口一致；`ShizukuBridge` 客户端固定连接 `https://127.0.0.1:47110`）。
@@ -52,9 +55,8 @@ SBLTOKEN1$PBKDF2WithHmacSHA256$210000$<随机盐 Base64>$<慢哈希 Base64>
 
 > **可选模组支持**：未安装 ModMenu 或 Cloth Config API 时，不提供游戏内配置界面，模组功能不受影响；两者同时安装时，ModMenu 的模组列表中会出现配置按钮。两者均为 `modCompileOnly` 可选集成，不会被打包进本模组 JAR，也不作为必需依赖。
 
-> 文件读写使用 `java.nio.file`。客户端下 `playSystemSound` 会把合法 Minecraft 声音 ID 与常见系统提示音别名（`notification` / `alarm` / `ringtone` 等）通过 Minecraft 声音系统播放，并用 `Registries.SOUND_EVENT` 校验后再播放；
-> Android 端 `AndroidSystemBridge` 按分层实现：震动优先反射 `VibratorManager` / `Vibrator`（校验 `hasVibrator` / `canVibrate`，使用 `VibrationEffect`），在 FCL/Pojav 等独立 JVM 运行时无法访问 Android 框架时异步回退执行系统 `cmd vibrator_manager synced oneshot` / `cmd vibrator vibrate` 命令（带超时与输出检查）；提示音优先 Minecraft 声音系统，其次反射 `RingtoneManager`，仍不可用时回退到按提示音类型映射的原版声音事件，最后才降级为日志；
-> PC 端震动仍仅记录日志。
+> 文件读写使用 `java.nio.file`。HTTP 接口 `/api/playSystemSound`、`/api/vibrate` 以及游戏内 `/sbl sound`、`/sbl vibrate` 测试命令不再直接在 Minecraft/服务端 JVM 调用震动或提示音，而是把命令写入服务端内存队列 `ClientCommandQueue`，由 `ShizukuBridge` Android 客户端通过 `/api/commands/poll` 拉取、在设备本机执行并通过 `/api/commands/result` 回传结果；客户端日志会记录 `/api/commands/vibrate`、`/api/commands/playSystemSound` 等执行条目。
+> 直接调用 `ShizukuBridgeLib.getBridge()` 的 `ISystemBridge` 接口仍保留原有本地实现：Android 端 `AndroidSystemBridge` 优先反射 `VibratorManager` / `Vibrator` 与 `RingtoneManager`，独立 JVM 回退 `cmd vibrator*` 命令；PC 端震动仅记录日志。
 
 ## Termux 构建
 
@@ -70,8 +72,8 @@ cd /data/data/com.termux/files/home/mc_mods_src/ShizukuBridgeLib
 
 产物：
 
-- `build/libs/shizukubridge-lib-1.2.2.jar`：可放入 `mods/` 的 Remapped 构建产物
-- `build/libs/shizukubridge-lib-1.2.2-sources.jar`：源码包
+- `build/libs/shizukubridge-lib-1.2.3.jar`：可放入 `mods/` 的 Remapped 构建产物
+- `build/libs/shizukubridge-lib-1.2.3-sources.jar`：源码包
 
 ## HTTPS API
 
@@ -87,14 +89,23 @@ cd /data/data/com.termux/files/home/mc_mods_src/ShizukuBridgeLib
 
 | 接口 | 请求体 | 响应 `data` |
 | --- | --- | --- |
-| `POST /api/hello` | 可空或 `{}` | `version`、`service`、`port`、`android`、`windows` |
+| `POST /api/hello` | 可空或 `{}` | `version`、`service`、`port`、`android`、`windows`、`pendingCommands`、`inFlightCommands` |
 | `POST /api/readFile` | `{"path":"..."}` | `content`：Base64 字符串；读取失败为 `null` |
 | `POST /api/writeFile` | `{"path":"...","data":"<Base64>"}` | `written`：布尔值（自动创建父目录、覆盖写入） |
-| `POST /api/playSystemSound` | `{"soundId":"..."}` | `played`：`true` |
-| `POST /api/vibrate` | `{"milliseconds":200}` | `vibrated`：`true`（0~60000 ms） |
+| `POST /api/playSystemSound` | `{"soundId":"..."}` | `queued`：`true`、`commandId`、`soundId`（交给 Android 客户端执行） |
+| `POST /api/vibrate` | `{"milliseconds":200}` | `queued`：`true`、`commandId`、`milliseconds`（0~60000 ms，交给 Android 客户端执行） |
+| `POST /api/commands/poll` | 可空或 `{"max":16}` | `commands`：待执行命令数组，每项含 `id`、`action`、`payload`、`createdAtMillis` |
+| `POST /api/commands/result` | `{"id":"cmd-1","ok":true,"status":200,"detail":"...","durationMs":12}` | `recorded`：`true`、`id`、`action`、`ok`、`status` |
 | `POST /api/shutdown` | `{}` | `bye`：`true`，随后停止本地 HTTPS 服务 |
 
-通用状态码：`400 invalid_json` / 参数错误、`401 unauthorized`、`404 not_found`、`405 method_not_allowed`、`413 payload_too_large`、`500 internal_error`。
+通用状态码：`400 invalid_json` / 参数错误、`401 unauthorized`、`404 not_found` / `unknown_command`、`405 method_not_allowed`、`413 payload_too_large`、`500 internal_error`、`503 command_queue_full`。
+
+### 服务端到客户端命令队列
+
+- `ClientCommandQueue` 为纯内存有界队列：最多保留 64 条待执行/派发中命令，单次最多派发 16 条，命令有效期 60 秒；派发后租约 15 秒，超时未回传结果会自动重新入队。
+- `ShizukuBridge` 客户端每轮健康检查在 `/api/hello` 成功后调用 `/api/commands/poll`，在 Android 设备本机执行 `vibrate`（`VibrationEffect`）或 `playSystemSound`（`RingtoneManager`，失败回退 `ToneGenerator`），再把结果 POST 到 `/api/commands/result`。
+- 客户端会检查本地震动能力开关 `cap_vibrate`；执行结果会记录在客户端内存日志中（如 `/api/commands/vibrate`、`/api/commands/playSystemSound`），应用界面可直接看到震动/提示音记录。
+- 所有命令接口与其他接口一样必须携带 `X-Bridge-Token`；队列不写入磁盘，服务停止或模组重启后自动清空。
 
 示例：
 
@@ -111,19 +122,19 @@ curl --cacert /path/to/localhost.cer -X POST https://127.0.0.1:47110/api/hello \
 
 | 指令 | 说明 |
 | --- | --- |
-| `/shizukubridge status` | 查看模组版本、桥接实现、平台信息、Token 配置状态与 HTTPS 服务状态 |
+| `/shizukubridge status` | 查看模组版本、桥接实现、平台信息、Token 配置状态、HTTPS 服务状态与命令队列数量 |
 | `/shizukubridge version` | 显示当前模组版本 |
 | `/shizukubridge hello` | 向本地 HTTPS 服务发起 `POST /api/hello` 并显示响应 |
 | `/shizukubridge request <path> [body]` | 向本地 HTTPS 服务发送自定义 POST 请求（body 省略时使用 `{}`） |
 | `/shizukubridge read <path>` | 通过 `ISystemBridge.readFile` 读取文件并显示大小与内容预览 |
 | `/shizukubridge write <path> <content>` | 通过 `ISystemBridge.writeFile` 写入 UTF-8 文本（自动创建父目录） |
-| `/shizukubridge sound <soundId>` | 调用 `ISystemBridge.playSystemSound` |
-| `/shizukubridge vibrate [milliseconds]` | 调用 `ISystemBridge.vibrate`（0~60000 ms，省略时默认 200 ms） |
+| `/shizukubridge sound <soundId>` | 把提示音命令加入队列，由 ShizukuBridge Android 客户端拉取播放 |
+| `/shizukubridge vibrate [milliseconds]` | 把震动命令加入队列，由 ShizukuBridge Android 客户端拉取执行（0~60000 ms，省略时默认 200 ms） |
 | `/shizukubridge start` / `stop` / `restart` | 启动、停止或重启本地 HTTPS 服务（重启会重新加载配置） |
 | `/shizukubridge token [status]` | 查看 Token 哈希文件与当前会话 Token 状态 |
 | `/shizukubridge token set <token>` | 将 Token 以带盐 PBKDF2 慢哈希写入 `.sbltoken`，清理旧明文并重启服务 |
 | `/shizukubridge token clear` | 删除 `.sbltoken` 并停止服务 |
-| `/shizukubridge selftest [token]` | 运行完整自测：Token/服务状态、文件读写往返、全部 HTTPS 接口与鉴权/参数错误校验；仅存哈希时可临时附带 Token 参数 |
+| `/shizukubridge selftest [token]` | 运行完整自测：Token/服务状态、文件读写往返、命令队列接口、全部 HTTPS 接口与鉴权/参数错误校验；仅存哈希时可临时附带 Token 参数 |
 
 示例：
 
@@ -137,11 +148,11 @@ curl --cacert /path/to/localhost.cer -X POST https://127.0.0.1:47110/api/hello \
 
 ## 在模组中直接调用
 
-把 `shizukubridge-lib-1.2.2.jar` 放到你的模组项目的 `libs/` 目录并声明依赖：
+把 `shizukubridge-lib-1.2.3.jar` 放到你的模组项目的 `libs/` 目录并声明依赖：
 
 ```groovy
 dependencies {
-    modImplementation files("libs/shizukubridge-lib-1.2.2.jar")
+    modImplementation files("libs/shizukubridge-lib-1.2.3.jar")
 }
 ```
 
@@ -177,7 +188,8 @@ public class Example {
 | `TokenFile` | `src/main/java/com/hongzhong/shizukubridge/lib/server/TokenFile.java` | `.sbltoken` 特殊格式文件读写与权限限制 |
 | `ModMenuIntegration` | `src/main/java/com/hongzhong/shizukubridge/lib/client/ModMenuIntegration.java` | ModMenu 可选入口；仅在 ModMenu 与 Cloth Config 同时安装时提供配置界面 |
 | `ClothConfigScreenFactory` | `src/main/java/com/hongzhong/shizukubridge/lib/client/ClothConfigScreenFactory.java` | Cloth Config 可选配置界面：端口与 Token（Token 只写入慢哈希文件） |
-| `LocalHttpsBridgeServer` | `src/main/java/com/hongzhong/shizukubridge/lib/server/LocalHttpsBridgeServer.java` | `com.sun.net.httpserver.HttpsServer` 实现：TLS、Token 常量时间校验、路由与 JSON 响应 |
+| `LocalHttpsBridgeServer` | `src/main/java/com/hongzhong/shizukubridge/lib/server/LocalHttpsBridgeServer.java` | `com.sun.net.httpserver.HttpsServer` 实现：TLS、Token 常量时间校验、路由、命令队列接口与 JSON 响应 |
+| `ClientCommandQueue` | `src/main/java/com/hongzhong/shizukubridge/lib/server/ClientCommandQueue.java` | 服务端到 Android 客户端的内存命令队列：入队、轮询派发、租约重排、TTL 清理与结果记录 |
 | `JsonUtil` | `src/main/java/com/hongzhong/shizukubridge/lib/util/JsonUtil.java` | 无额外依赖的轻量 JSON 编解码 |
 
 ## 平台检测与文件行为

@@ -23,8 +23,10 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -55,6 +57,7 @@ public final class LocalHttpsBridgeServer {
     private final ISystemBridge bridge;
     private final int port;
     private final TokenCredential credential;
+    private final ClientCommandQueue commandQueue = new ClientCommandQueue();
 
     private HttpsServer server;
     private ExecutorService executor;
@@ -155,6 +158,13 @@ public final class LocalHttpsBridgeServer {
         return server != null && !stopped;
     }
 
+    /**
+     * 获取待 ShizukuBridge Android 客户端拉取的命令队列。
+     */
+    public ClientCommandQueue getCommandQueue() {
+        return commandQueue;
+    }
+
     private SSLContext createSslContext() throws Exception {
         KeyStore keyStore = KeyStore.getInstance(KEYSTORE_TYPE);
         try (InputStream in = LocalHttpsBridgeServer.class.getResourceAsStream(KEYSTORE_RESOURCE)) {
@@ -246,6 +256,8 @@ public final class LocalHttpsBridgeServer {
             case "/api/writeFile" -> handleWriteFile(json);
             case "/api/playSystemSound" -> handlePlaySystemSound(json);
             case "/api/vibrate" -> handleVibrate(json);
+            case "/api/commands/poll" -> handleCommandPoll(json);
+            case "/api/commands/result" -> handleCommandResult(json);
             case "/api/shutdown" -> handleShutdown();
             default -> new Response(404, error("not_found"));
         };
@@ -258,6 +270,8 @@ public final class LocalHttpsBridgeServer {
         data.put("port", port);
         data.put("android", PlatformUtil.isAndroid());
         data.put("windows", PlatformUtil.isWindows());
+        data.put("pendingCommands", commandQueue.pendingCount());
+        data.put("inFlightCommands", commandQueue.inFlightCount());
         return data;
     }
 
@@ -301,9 +315,16 @@ public final class LocalHttpsBridgeServer {
         if (soundId == null || soundId.isBlank()) {
             return new Response(400, error("missing_sound_id"));
         }
-        bridge.playSystemSound(soundId);
+        ClientCommandQueue.Command command = commandQueue.enqueuePlaySystemSound(soundId);
+        if (command == null) {
+            return new Response(503, error("command_queue_full"));
+        }
+        LOGGER.info("Queued client command id={} action={} soundId={}",
+                command.id(), command.action(), soundId.trim());
         Map<String, Object> data = new LinkedHashMap<>();
-        data.put("played", true);
+        data.put("queued", true);
+        data.put("commandId", command.id());
+        data.put("soundId", soundId.trim());
         return new Response(200, success(data));
     }
 
@@ -312,9 +333,85 @@ public final class LocalHttpsBridgeServer {
         if (milliseconds == null || milliseconds < 0 || milliseconds > 60_000L) {
             return new Response(400, error("invalid_milliseconds"));
         }
-        bridge.vibrate(milliseconds);
+        ClientCommandQueue.Command command = commandQueue.enqueueVibrate(milliseconds);
+        if (command == null) {
+            return new Response(503, error("command_queue_full"));
+        }
+        LOGGER.info("Queued client command id={} action={} milliseconds={}",
+                command.id(), command.action(), milliseconds);
         Map<String, Object> data = new LinkedHashMap<>();
-        data.put("vibrated", true);
+        data.put("queued", true);
+        data.put("commandId", command.id());
+        data.put("milliseconds", milliseconds);
+        return new Response(200, success(data));
+    }
+
+    private Response handleCommandPoll(Map<String, Object> json) {
+        int maxCommands = ClientCommandQueue.MAX_COMMANDS_PER_POLL;
+        if (json.containsKey("max")) {
+            Long requested = JsonUtil.getLong(json, "max");
+            if (requested == null
+                    || requested < 1L
+                    || requested > ClientCommandQueue.MAX_COMMANDS_PER_POLL) {
+                return new Response(400, error("invalid_max"));
+            }
+            maxCommands = requested.intValue();
+        }
+        List<Map<String, Object>> commands = new ArrayList<>();
+        for (ClientCommandQueue.Command command : commandQueue.poll(maxCommands)) {
+            commands.add(command.toMap());
+            LOGGER.info("Dispatched client command id={} action={}",
+                    command.id(), command.action());
+        }
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("commands", commands);
+        return new Response(200, success(data));
+    }
+
+    private Response handleCommandResult(Map<String, Object> json) {
+        String id = JsonUtil.getString(json, "id");
+        if (id == null || id.isBlank()) {
+            return new Response(400, error("missing_id"));
+        }
+        Object okValue = json.get("ok");
+        if (!(okValue instanceof Boolean ok)) {
+            return new Response(400, error("invalid_ok"));
+        }
+        int status = ok ? 200 : 500;
+        if (json.containsKey("status")) {
+            Long rawStatus = JsonUtil.getLong(json, "status");
+            if (rawStatus == null || rawStatus < 100L || rawStatus > 599L) {
+                return new Response(400, error("invalid_status"));
+            }
+            status = rawStatus.intValue();
+        }
+        long durationMs = 0L;
+        if (json.containsKey("durationMs")) {
+            Long rawDuration = JsonUtil.getLong(json, "durationMs");
+            if (rawDuration == null || rawDuration < 0L) {
+                return new Response(400, error("invalid_duration"));
+            }
+            durationMs = rawDuration;
+        }
+        String detail = JsonUtil.getString(json, "detail");
+        if (json.containsKey("detail") && detail == null) {
+            return new Response(400, error("invalid_detail"));
+        }
+        ClientCommandQueue.CommandResult result = commandQueue.complete(
+                id.trim(), ok, status, detail, durationMs
+        );
+        if (result == null) {
+            return new Response(404, error("unknown_command"));
+        }
+        LOGGER.info("Client command result id={} action={} ok={} status={} duration={}ms detail={}",
+                result.id(), result.action(), result.ok(), result.status(),
+                result.durationMs(), result.detail());
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("recorded", true);
+        data.put("id", result.id());
+        data.put("action", result.action());
+        data.put("ok", result.ok());
+        data.put("status", result.status());
         return new Response(200, success(data));
     }
 

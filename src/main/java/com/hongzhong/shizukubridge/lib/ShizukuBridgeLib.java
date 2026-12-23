@@ -26,7 +26,7 @@ public final class ShizukuBridgeLib implements ModInitializer {
     public static final String MOD_ID = "shizukubridge_lib";
 
     /** 兜底版本号；运行时优先读取 fabric.mod.json 展开后的模组版本。 */
-    public static final String VERSION = "1.2.2";
+    public static final String VERSION = "1.2.3";
 
     /** 库日志记录器。 */
     public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);

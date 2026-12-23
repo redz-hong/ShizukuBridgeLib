@@ -15,7 +15,7 @@ ShizukuBridgeLib —— 当前代码功能总结
 - 模组 ID：shizukubridge_lib
 - 包名：com.hongzhong.shizukubridge.lib
 - Maven group：com.hongzhong.shizukubridge.lib
-- 版本：mod_version 1.2.2
+- 版本：mod_version 1.2.3
 - 产物名：archives_base_name = shizukubridge-lib
 - Minecraft / Fabric / Java：
   * Minecraft 1.21.1
@@ -42,8 +42,8 @@ ShizukuBridgeLib —— 当前代码功能总结
     LICENSE_shizukubridge-lib。
 - 构建命令：./gradlew build
 - 产物：
-  * build/libs/shizukubridge-lib-1.2.2.jar（Remapped 构建产物）
-  * build/libs/shizukubridge-lib-1.2.2-sources.jar（源码包）
+  * build/libs/shizukubridge-lib-1.2.3.jar（Remapped 构建产物）
+  * build/libs/shizukubridge-lib-1.2.3-sources.jar（源码包）
 - 入口：com.hongzhong.shizukubridge.lib.ShizukuBridgeLib
   （实现 net.fabricmc.api.ModInitializer，声明于 fabric.mod.json 的
   entrypoints.main）；客户端入口
@@ -51,7 +51,7 @@ ShizukuBridgeLib —— 当前代码功能总结
   （实现 ClientModInitializer，声明于 entrypoints.client）
 - 公开静态成员：
   * MOD_ID = "shizukubridge_lib"
-  * VERSION = "1.2.2"
+  * VERSION = "1.2.3"
   * LOGGER（SLF4J Logger）
   * getBridge()：获取当前 ISystemBridge 实例
   * getHttpsServer()：获取 LocalHttpsBridgeServer 实例，未启动时为 null
@@ -89,8 +89,15 @@ ShizukuBridgeLib —— 当前代码功能总结
     → LocalHttpsBridgeServer（2 线程 daemon 线程池）
     → 方法校验 → 读取请求体（上限 1MiB）→ Token 校验 → 路径检查
     → JSON 解析 → 路由
-    → ISystemBridge（AndroidSystemBridge / PcSystemBridge）或内置响应
+    → 内置响应 / 命令队列 ClientCommandQueue / ISystemBridge
+      （文件读写；HTTP 震动与提示音改为写入命令队列）
     → 统一 JSON 响应。
+  命令队列链路（ShizukuBridgeLib → ShizukuBridge）：
+    /sbl vibrate、/sbl sound、/api/vibrate、/api/playSystemSound
+      → ClientCommandQueue.enqueue(...)（纯内存有界队列，不落盘）
+      → ShizukuBridge 客户端每轮 /api/hello 成功后 POST /api/commands/poll
+      → Android 客户端 CapabilityExecutor 本机执行震动/提示音
+      → 客户端日志记录 /api/commands/<action> 并 POST /api/commands/result
 - 服务端启停由 mod 生命周期控制：正常运行的服务器不会空闲自动退出，
   只在调用 /api/shutdown、JVM 关闭或启动失败清理时停止。
 
@@ -212,7 +219,9 @@ ShizukuBridgeLib —— 当前代码功能总结
      - 仅 /api/hello 在请求体为空白时视为空对象 {}；
      - 其他情况使用 JsonUtil.parseObject 解析，要求顶层为 JSON 对象；
      - 解析失败或顶层非对象返回 400 invalid_json；
-  6. 路由分发：匹配 6 个已知接口，未匹配返回 404 not_found；
+  6. 路由分发：匹配 8 个已知接口（hello/readFile/writeFile/
+     playSystemSound/vibrate/commands/poll/commands/result/shutdown），
+     未匹配返回 404 not_found；
   7. 响应输出：UTF-8 JSON 字节，设置
      Content-Type: application/json; charset=utf-8 与
      Cache-Control: no-store，调用 sendResponseHeaders(status, length)；
@@ -226,15 +235,18 @@ ShizukuBridgeLib —— 当前代码功能总结
   * 失败：{"ok":false,"error":"..."}
 - 通用状态码：
   * 400：invalid_json / missing_path / missing_data / invalid_data /
-    missing_sound_id / invalid_milliseconds
+    missing_sound_id / invalid_milliseconds / invalid_max / missing_id /
+    invalid_ok / invalid_status / invalid_duration / invalid_detail
   * 401：unauthorized
-  * 404：not_found
+  * 404：not_found / unknown_command
   * 405：method_not_allowed
   * 413：payload_too_large
   * 500：internal_error
+  * 503：command_queue_full
 - 当前未实现：限流、能力开关白名单、Shell 命令执行、TTS、Android
-  通知/剪贴板接口；当前服务端只提供状态、文件读写、提示音、震动与
-  关停接口。
+  通知/剪贴板接口；服务端提供状态、文件读写、命令队列与关停接口。
+  提示音/震动 HTTP 接口与游戏内测试指令只负责入队，实际设备动作由
+  ShizukuBridge Android 客户端轮询后执行并回传结果。
 
 --------------------------------------------------------------------
 六、HTTPS API 接口明细
@@ -244,15 +256,19 @@ ShizukuBridgeLib —— 当前代码功能总结
 1. POST /api/hello
    - 请求体可空或 {}（非空时必须是 JSON 对象）；
    - 返回 data：
-     * version：ShizukuBridgeLib.getVersion()（当前为 "1.2.2"）
+     * version：ShizukuBridgeLib.getVersion()（当前为 "1.2.3"）
      * service："shizukubridge-lib"
      * port：配置的实际监听端口（整数）
      * android：PlatformUtil.isAndroid()（布尔）
      * windows：PlatformUtil.isWindows()（布尔）
+     * pendingCommands：当前待客户端拉取的命令数量
+     * inFlightCommands：已派发等待客户端回传结果的命令数量
    - 示例响应：
-     {"ok":true,"data":{"version":"1.2.2","service":"shizukubridge-lib",
-     "port":47110,"android":false,"windows":false}}
-   - 客户端 ShizukuBridge 每 10 秒调用一次该接口做健康检查。
+     {"ok":true,"data":{"version":"1.2.3","service":"shizukubridge-lib",
+     "port":47110,"android":false,"windows":false,
+     "pendingCommands":0,"inFlightCommands":0}}
+   - 客户端 ShizukuBridge 每 10 秒调用一次该接口做健康检查，成功后
+     继续调用 /api/commands/poll 拉取待执行命令。
 
 2. POST /api/readFile
    - 请求参数：path（string，必填非空）；
@@ -277,30 +293,43 @@ ShizukuBridgeLib —— 当前代码功能总结
 4. POST /api/playSystemSound
    - 请求参数：soundId（string，必填非空）；
    - soundId 缺失、不是字符串或为空白返回 400 missing_sound_id；
-   - 调用 bridge.playSystemSound(soundId)；
-   - 返回 data.played：true（固定值）；
-   - 客户端优先通过 Minecraft 声音系统播放合法 soundId 或系统提示音
-     别名（ClientSoundPlayer 使用 Registries.SOUND_EVENT 校验）；Android
-     端其次尝试反射 RingtoneManager（通知/铃声/闹钟），不可用时按类型
-     回退到原版声音事件，仍失败才降级为日志。
+   - 调用 commandQueue.enqueuePlaySystemSound(soundId)；
+   - 命令队列满（64 条）返回 503 command_queue_full；
+   - 返回 data：queued=true、commandId、soundId；
+   - 不再在服务端 JVM 直接播放，由 ShizukuBridge 客户端轮询后执行
+     本地提示音并回传结果。
 
 5. POST /api/vibrate
    - 请求参数：milliseconds（数字，必填，范围 0~60000，含边界）；
    - JsonUtil.getLong 支持整数 Long 与可精确转为整数的 Double；
      null、非数字、小数、NaN/Infinity 或超出范围均返回
      400 invalid_milliseconds；
-   - 调用 bridge.vibrate(milliseconds)；
-   - 返回 data.vibrated：true（固定值）；
-   - Android 端按 CapabilityExecutor 分层实现：API 31+ 使用
-     VibratorManager.getDefaultVibrator()，旧版本使用 vibrator 服务，
-     校验 hasVibrator()/canVibrate()，优先 VibrationEffect.createOneShot
-     (milliseconds, -1)，回退 createWaveform({0, milliseconds}, -1) 与
-     vibrate(long)；独立 JVM
-     无法访问 Android 框架时异步执行 cmd vibrator_manager synced oneshot
-     <ms>（失败再试 cmd vibrator vibrate <ms>），带 3 秒超时、输出与
-     退出码检查；仍失败记录日志。PC 端仅记录日志。
+   - 调用 commandQueue.enqueueVibrate(milliseconds)；
+   - 命令队列满（64 条）返回 503 command_queue_full；
+   - 返回 data：queued=true、commandId、milliseconds；
+   - 不再在服务端 JVM 直接震动，由 ShizukuBridge 客户端轮询后通过
+     CapabilityExecutor / VibrationEffect 在本机执行并回传结果。
 
-6. POST /api/shutdown
+6. POST /api/commands/poll
+   - 请求参数可省略；可选 max（整数 1~16），缺失默认 16，
+     非法返回 400 invalid_max；
+   - 调用 commandQueue.poll(max) 取出待执行命令并进入 15 秒租约；
+   - 返回 data.commands：数组，每项包含 id、action
+     （vibrate / playSystemSound）、payload、createdAtMillis；
+   - 无待执行命令时返回空数组；命令 TTL 60 秒，租约到期未收到结果
+     会自动回到待执行队列。
+
+7. POST /api/commands/result
+   - 请求参数：id（非空 string）、ok（boolean）、可选 status
+     （100~599，默认 ok?200:500）、可选 durationMs（>=0）、
+     可选 detail（string）；
+   - 校验失败分别返回 400 missing_id / invalid_ok / invalid_status /
+     invalid_duration / invalid_detail；
+   - 调用 commandQueue.complete(...) 记录执行结果；相同 id 重复回传
+     幂等返回已记录结果；未知 id 返回 404 unknown_command；
+   - 返回 data：recorded=true、id、action、ok、status。
+
+8. POST /api/shutdown
    - 不要求业务参数（请求体仍需合法 JSON 对象，可传 {}）；
    - 立即返回 data.bye：true；
    - 同时启动名为 shizukubridge-https-shutdown 的 daemon 线程，
@@ -409,7 +438,9 @@ ShizukuBridgeLib —— 当前代码功能总结
    - /api/readFile、/api/writeFile 校验 path 非空字符串；
    - /api/writeFile 校验 data 存在且为合法 Base64；
    - /api/playSystemSound 校验 soundId 为非空字符串；
-   - /api/vibrate 校验 milliseconds 为 0~60000 的整数毫秒。
+   - /api/vibrate 校验 milliseconds 为 0~60000 的整数毫秒；
+   - /api/commands/poll 校验 max 为 1~16 的整数；
+   - /api/commands/result 校验 id/ok/status/durationMs/detail 类型与范围。
 5. 日志与隐私
    - 仅记录服务启动/停止、初始化信息、请求异常与 debug 级别路径/状态/
      耗时；不记录请求体、响应体或 Token；
@@ -445,7 +476,7 @@ ShizukuBridgeLib —— 当前代码功能总结
 --------------------------------------------------------------------
 - schemaVersion：1
 - id：shizukubridge_lib
-- version："${version}"（构建时由 processResources 展开为 1.2.2）
+- version："${version}"（构建时由 processResources 展开为 1.2.3）
 - name：ShizukuBridge Lib
 - description：Fabric library mod providing a platform-aware system
   bridge API for ShizukuBridge.
@@ -526,8 +557,12 @@ src/main/：
   * server/TokenFile.java        .sbltoken 特殊格式文件原子读写与权限限制
   * server/LocalHttpsBridgeServer.java
                                  HttpsServer 实现：TLS、2 线程池、请求读取、
-                                 Token 常量时间校验、路由与统一 JSON 响应、
-                                 清理与关停
+                                 Token 常量时间校验、路由、命令队列接口与
+                                 统一 JSON 响应、清理与关停
+  * server/ClientCommandQueue.java
+                                 服务端到 Android 客户端的内存命令队列：
+                                 入队、轮询派发、15 秒租约重排、60 秒 TTL、
+                                 64 条上限与最近结果缓存
   * server/LocalBridgeHttpClient.java
                                  测试指令用本地 HTTPS 客户端：校验证书、
                                  复用 Token、返回状态码与响应体
@@ -557,8 +592,8 @@ src/main/：
 --------------------------------------------------------------------
 已完成的构建与测试：
 - ./gradlew build 通过（BUILD SUCCESSFUL）；
-- 生成 build/libs/shizukubridge-lib-1.2.2.jar 与
-  build/libs/shizukubridge-lib-1.2.2-sources.jar；
+- 生成 build/libs/shizukubridge-lib-1.2.3.jar 与
+  build/libs/shizukubridge-lib-1.2.3-sources.jar；
 - HTTPS 冒烟测试全部通过，覆盖：
   * Token 正确时 /api/hello 返回 200 与 data 字段；
   * Token 缺失/错误返回 401 unauthorized；
@@ -568,8 +603,9 @@ src/main/：
   * Base64 非法数据返回 400 invalid_data；
   * 文件写入、自动创建父目录、覆盖截断与读取往返；
   * 读取不存在文件返回 content=null；
-  * 提示音接口参数校验与 played=true；
-  * 震动参数校验（范围/类型）与 vibrated=true；
+  * 提示音接口参数校验与 queued=true / commandId；
+  * 震动接口参数校验（范围/类型）与 queued=true / commandId；
+  * /api/commands/poll 校验 max、/api/commands/result 校验未知命令 404；
   * /api/shutdown 返回 bye=true 后停止服务；
 - 服务端证书 localhost.cer 的 SHA-256 与 Android 客户端
   assets/shizukubridge_cert.der 一致：
@@ -583,9 +619,13 @@ src/main/：
   访问且 TLS 证书与客户端固定证书匹配；
 - 所有接口（包括 /api/hello）未携带或携带错误 X-Bridge-Token 均返回
   401 unauthorized；
-- /api/hello 返回 version、service、port、android、windows；
+- /api/hello 返回 version、service、port、android、windows、
+  pendingCommands、inFlightCommands；
 - /api/readFile 与 /api/writeFile 遵循 Base64 协议与参数错误码；
-- /api/playSystemSound 与 /api/vibrate 参数合法时返回 true；
+- /api/playSystemSound 与 /api/vibrate 参数合法时返回 queued=true 与
+  commandId，不再在服务端 JVM 直接执行设备动作；
+- ShizukuBridge 客户端轮询 /api/commands/poll 执行命令后回传
+  /api/commands/result，客户端日志出现 /api/commands/vibrate 等记录；
 - /api/shutdown 返回 bye=true 后端口释放、线程池关闭；
 - 其他模组在 onInitialize 之后可通过 ShizukuBridgeLib.getBridge()
   调用 ISystemBridge；初始化前调用抛出 IllegalStateException；
@@ -609,13 +649,14 @@ src/main/：
   * request <path> [body]：自定义 POST 请求测试；
   * read <path>：通过 ISystemBridge.readFile 读取并预览；
   * write <path> <content>：通过 ISystemBridge.writeFile 写入 UTF-8 文本；
-  * sound <soundId>：调用 playSystemSound；
-  * vibrate [milliseconds]：调用 vibrate（0~60000 ms，省略时默认 200 ms）；
+  * sound <soundId>：把提示音命令写入队列，由 Android 客户端执行；
+  * vibrate [milliseconds]：把震动命令写入队列，由 Android 客户端执行
+    （0~60000 ms，省略时默认 200 ms）；
   * start / stop / restart：启动、停止或重启本地 HTTPS 服务；
   * token / token status / token set <token> / token clear：查看 Token
     哈希文件状态、以慢哈希写入 Token、删除 Token 文件；
   * selftest [token]：完整自测（Token、服务、文件往返、HTTPS 鉴权/参数错误、
-    writeFile/readFile/vibrate/playSystemSound 接口）；仅存哈希时可临时传
-    Token 参数完成需要鉴权的接口测试。
+    writeFile/readFile/vibrate/playSystemSound 入队接口与命令队列接口）；仅存
+    哈希时可临时传 Token 参数完成需要鉴权的接口测试。
 - GitHub Actions：.github/workflows/ci.yml 在 push/pull_request 时使用
   Temurin JDK 21 运行 ./gradlew build --no-daemon，并上传 build/libs/*.jar。
