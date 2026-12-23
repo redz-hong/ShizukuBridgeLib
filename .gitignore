@@ -1,0 +1,28 @@
+# Gradle
+.gradle/
+build/
+run/
+
+# IDE / 编辑器（Termux 下不需要）
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+
+# 本地环境与敏感文件
+local.properties
+*.jks
+*.keystore
+keystore.properties
+*.token
+*.tokens
+*_token.txt
+token.properties
+secrets.properties
+
+# 日志与系统文件
+*.log
+.DS_Store
+Thumbs.db

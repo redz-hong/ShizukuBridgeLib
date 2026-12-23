@@ -1,0 +1,401 @@
+package com.hongzhong.shizukubridge.lib.server;
+
+import com.hongzhong.shizukubridge.lib.api.ISystemBridge;
+import com.hongzhong.shizukubridge.lib.util.JsonUtil;
+import com.hongzhong.shizukubridge.lib.util.PlatformUtil;
+import com.sun.net.httpserver.Headers;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsParameters;
+import com.sun.net.httpserver.HttpsServer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * ShizukuBridgeLib 内置的本地 HTTPS 桥接服务。
+ *
+ * <p>服务只绑定 {@code 127.0.0.1:port}（默认端口 {@value BridgeServerConfig#DEFAULT_PORT}），
+ * 并使用随库打包的自签名证书提供 HTTPS。所有接口都必须携带与 ShizukuBridge 应用
+ * 一致的 {@code X-Bridge-Token} 请求头。</p>
+ */
+public final class LocalHttpsBridgeServer {
+    public static final String HOST = "127.0.0.1";
+
+    private static final Logger LOGGER = LoggerFactory.getLogger("shizukubridge_lib");
+    private static final String KEYSTORE_RESOURCE = "/shizukubridge-lib/localhost.p12";
+    private static final String KEYSTORE_TYPE = "PKCS12";
+    private static final char[] KEYSTORE_PASSWORD = "shizukubridge-local-tls".toCharArray();
+    private static final String KEY_ALIAS = "shizukubridge";
+    private static final String HEADER_TOKEN = "X-Bridge-Token";
+    private static final int MAX_BODY_BYTES = 1024 * 1024;
+    private static final int THREAD_POOL_SIZE = 2;
+    private static final long SHUTDOWN_DELAY_MILLIS = 300L;
+    private static final AtomicInteger THREAD_COUNTER = new AtomicInteger();
+
+    private final ISystemBridge bridge;
+    private final int port;
+    private final String token;
+
+    private HttpsServer server;
+    private ExecutorService executor;
+    private volatile boolean stopped;
+
+    public LocalHttpsBridgeServer(ISystemBridge bridge, BridgeServerConfig config) {
+        if (bridge == null) {
+            throw new IllegalArgumentException("bridge must not be null");
+        }
+        if (config == null) {
+            throw new IllegalArgumentException("config must not be null");
+        }
+        if (!config.hasToken()) {
+            throw new IllegalArgumentException("token must not be blank");
+        }
+        this.bridge = bridge;
+        this.port = config.getPort();
+        this.token = config.getToken();
+    }
+
+    /**
+     * 启动 HTTPS 服务；失败时抛出异常，由调用方记录日志。
+     */
+    public synchronized void start() throws Exception {
+        if (server != null) {
+            return;
+        }
+
+        SSLContext sslContext = createSslContext();
+        HttpsServer httpsServer = HttpsServer.create(
+                new InetSocketAddress(InetAddress.getByName(HOST), port),
+                0
+        );
+        httpsServer.setHttpsConfigurator(new HttpsConfigurator(sslContext) {
+            @Override
+            public void configure(HttpsParameters params) {
+                SSLParameters sslParameters = getSSLContext().getDefaultSSLParameters();
+                sslParameters.setProtocols(new String[]{"TLSv1.3", "TLSv1.2"});
+                params.setSSLParameters(sslParameters);
+            }
+        });
+        httpsServer.createContext("/", this::handleExchange);
+
+        ThreadFactory threadFactory = runnable -> {
+            Thread thread = new Thread(
+                    runnable,
+                    "shizukubridge-https-" + THREAD_COUNTER.incrementAndGet()
+            );
+            thread.setDaemon(true);
+            return thread;
+        };
+        ExecutorService requestExecutor = Executors.newFixedThreadPool(
+                THREAD_POOL_SIZE,
+                threadFactory
+        );
+        httpsServer.setExecutor(requestExecutor);
+        httpsServer.start();
+
+        this.server = httpsServer;
+        this.executor = requestExecutor;
+        this.stopped = false;
+        LOGGER.info("Local HTTPS bridge started: https://{}:{}", HOST, port);
+    }
+
+    /**
+     * 停止 HTTPS 服务并释放请求线程池。
+     */
+    public synchronized void stop() {
+        if (stopped && server == null && executor == null) {
+            return;
+        }
+        stopped = true;
+        HttpsServer currentServer = server;
+        ExecutorService currentExecutor = executor;
+        server = null;
+        executor = null;
+        if (currentServer != null) {
+            try {
+                currentServer.stop(0);
+            } catch (Throwable t) {
+                LOGGER.warn("Failed to stop local HTTPS bridge", t);
+            }
+        }
+        if (currentExecutor != null) {
+            currentExecutor.shutdownNow();
+        }
+        LOGGER.info("Local HTTPS bridge stopped (port={})", port);
+    }
+
+    public int getPort() {
+        return port;
+    }
+
+    public boolean isRunning() {
+        return server != null && !stopped;
+    }
+
+    private SSLContext createSslContext() throws Exception {
+        KeyStore keyStore = KeyStore.getInstance(KEYSTORE_TYPE);
+        try (InputStream in = LocalHttpsBridgeServer.class.getResourceAsStream(KEYSTORE_RESOURCE)) {
+            if (in == null) {
+                throw new IOException("Missing bundled TLS keystore: " + KEYSTORE_RESOURCE);
+            }
+            keyStore.load(in, KEYSTORE_PASSWORD);
+        }
+        if (!keyStore.containsAlias(KEY_ALIAS)) {
+            throw new IOException("TLS keystore is missing key alias: " + KEY_ALIAS);
+        }
+
+        KeyManagerFactory keyManagerFactory = KeyManagerFactory.getInstance(
+                KeyManagerFactory.getDefaultAlgorithm()
+        );
+        keyManagerFactory.init(keyStore, KEYSTORE_PASSWORD);
+
+        SSLContext sslContext = SSLContext.getInstance("TLS");
+        sslContext.init(keyManagerFactory.getKeyManagers(), null, null);
+        return sslContext;
+    }
+
+    private void handleExchange(HttpExchange exchange) {
+        long startNanos = System.nanoTime();
+        String path = exchange.getRequestURI() == null ? "/" : exchange.getRequestURI().getPath();
+        int status = 500;
+        try {
+            Response response = route(exchange);
+            status = response.status;
+            sendJson(exchange, status, response.body);
+        } catch (Throwable t) {
+            LOGGER.warn("Failed to handle HTTPS request path={}", path, t);
+            status = 500;
+            try {
+                sendJson(exchange, 500, error("internal_error"));
+            } catch (Throwable ignored) {
+                // 连接可能已断开
+            }
+        } finally {
+            try {
+                exchange.close();
+            } catch (Throwable ignored) {
+            }
+            long durationMillis = (System.nanoTime() - startNanos) / 1_000_000L;
+            LOGGER.debug("HTTPS request {} -> {} ({} ms)", path, status, durationMillis);
+        }
+    }
+
+    private Response route(HttpExchange exchange) throws IOException {
+        if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+            return new Response(405, error("method_not_allowed"));
+        }
+
+        // 先读取并限制请求体，避免未读完请求体就返回响应导致回环连接被 RST 丢包
+        byte[] bodyBytes = readBody(exchange);
+        if (bodyBytes == null) {
+            return new Response(413, error("payload_too_large"));
+        }
+        String rawBody = new String(bodyBytes, StandardCharsets.UTF_8);
+
+        // 所有接口（包括 /api/hello）都必须先通过 Token 校验
+        String providedToken = headerIgnoreCase(exchange.getRequestHeaders(), HEADER_TOKEN);
+        if (!verifyToken(providedToken)) {
+            return new Response(401, error("unauthorized"));
+        }
+
+        String path = exchange.getRequestURI() == null ? "/" : exchange.getRequestURI().getPath();
+        if (path == null) {
+            path = "/";
+        }
+        if (!path.startsWith("/api/")) {
+            return new Response(404, error("not_found"));
+        }
+
+        Map<String, Object> json;
+        if (rawBody.isBlank() && "/api/hello".equals(path)) {
+            json = new LinkedHashMap<>();
+        } else {
+            try {
+                json = JsonUtil.parseObject(rawBody);
+            } catch (IllegalArgumentException e) {
+                return new Response(400, error("invalid_json"));
+            }
+        }
+
+        return switch (path) {
+            case "/api/hello" -> new Response(200, success(helloData()));
+            case "/api/readFile" -> handleReadFile(json);
+            case "/api/writeFile" -> handleWriteFile(json);
+            case "/api/playSystemSound" -> handlePlaySystemSound(json);
+            case "/api/vibrate" -> handleVibrate(json);
+            case "/api/shutdown" -> handleShutdown();
+            default -> new Response(404, error("not_found"));
+        };
+    }
+
+    private Map<String, Object> helloData() {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("version", "1.0.0");
+        data.put("service", "shizukubridge-lib");
+        data.put("port", port);
+        data.put("android", PlatformUtil.isAndroid());
+        data.put("windows", PlatformUtil.isWindows());
+        return data;
+    }
+
+    private Response handleReadFile(Map<String, Object> json) {
+        String path = JsonUtil.getString(json, "path");
+        if (path == null || path.isEmpty()) {
+            return new Response(400, error("missing_path"));
+        }
+        byte[] content = bridge.readFile(path);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put(
+                "content",
+                content == null ? null : Base64.getEncoder().encodeToString(content)
+        );
+        return new Response(200, success(data));
+    }
+
+    private Response handleWriteFile(Map<String, Object> json) {
+        String path = JsonUtil.getString(json, "path");
+        String encodedData = JsonUtil.getString(json, "data");
+        if (path == null || path.isEmpty()) {
+            return new Response(400, error("missing_path"));
+        }
+        if (encodedData == null) {
+            return new Response(400, error("missing_data"));
+        }
+        byte[] data;
+        try {
+            data = Base64.getDecoder().decode(encodedData);
+        } catch (IllegalArgumentException e) {
+            return new Response(400, error("invalid_data"));
+        }
+        boolean written = bridge.writeFile(path, data);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("written", written);
+        return new Response(200, success(result));
+    }
+
+    private Response handlePlaySystemSound(Map<String, Object> json) {
+        String soundId = JsonUtil.getString(json, "soundId");
+        if (soundId == null) {
+            return new Response(400, error("missing_sound_id"));
+        }
+        bridge.playSystemSound(soundId);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("played", true);
+        return new Response(200, success(data));
+    }
+
+    private Response handleVibrate(Map<String, Object> json) {
+        Long milliseconds = JsonUtil.getLong(json, "milliseconds");
+        if (milliseconds == null || milliseconds < 0 || milliseconds > 60_000L) {
+            return new Response(400, error("invalid_milliseconds"));
+        }
+        bridge.vibrate(milliseconds);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("vibrated", true);
+        return new Response(200, success(data));
+    }
+
+    private Response handleShutdown() {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("bye", true);
+        Thread shutdownThread = new Thread(() -> {
+            try {
+                Thread.sleep(SHUTDOWN_DELAY_MILLIS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            stop();
+        }, "shizukubridge-https-shutdown");
+        shutdownThread.setDaemon(true);
+        shutdownThread.start();
+        return new Response(200, success(data));
+    }
+
+    private byte[] readBody(HttpExchange exchange) throws IOException {
+        try (InputStream in = exchange.getRequestBody()) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int total = 0;
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                total += read;
+                if (total > MAX_BODY_BYTES) {
+                    return null;
+                }
+                out.write(buffer, 0, read);
+            }
+            return out.toByteArray();
+        }
+    }
+
+    private boolean verifyToken(String providedToken) {
+        if (providedToken == null) {
+            return false;
+        }
+        return MessageDigest.isEqual(
+                providedToken.getBytes(StandardCharsets.UTF_8),
+                token.getBytes(StandardCharsets.UTF_8)
+        );
+    }
+
+    private static String headerIgnoreCase(Headers headers, String name) {
+        for (Map.Entry<String, java.util.List<String>> entry : headers.entrySet()) {
+            if (entry.getKey() != null && entry.getKey().equalsIgnoreCase(name)) {
+                java.util.List<String> values = entry.getValue();
+                if (values != null && !values.isEmpty()) {
+                    return values.get(0);
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Map<String, Object> success(Map<String, Object> data) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("ok", true);
+        body.put("data", data);
+        return body;
+    }
+
+    private static Map<String, Object> error(String error) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("ok", false);
+        body.put("error", error);
+        return body;
+    }
+
+    private static void sendJson(HttpExchange exchange, int status, Map<String, Object> body)
+            throws IOException {
+        byte[] bytes = JsonUtil.stringify(body).getBytes(StandardCharsets.UTF_8);
+        Headers responseHeaders = exchange.getResponseHeaders();
+        responseHeaders.set("Content-Type", "application/json; charset=utf-8");
+        responseHeaders.set("Cache-Control", "no-store");
+        exchange.sendResponseHeaders(status, bytes.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(bytes);
+        }
+    }
+
+    private record Response(int status, Map<String, Object> body) {
+    }
+}

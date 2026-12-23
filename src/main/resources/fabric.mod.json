@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "shizukubridge_lib",
+  "version": "${version}",
+  "name": "ShizukuBridge Lib",
+  "description": "Fabric library mod providing a platform-aware system bridge API for ShizukuBridge.",
+  "authors": [
+    "redz-hong"
+  ],
+  "license": "Apache-2.0",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.hongzhong.shizukubridge.lib.ShizukuBridgeLib"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "1.21.1",
+    "java": ">=21"
+  }
+}
