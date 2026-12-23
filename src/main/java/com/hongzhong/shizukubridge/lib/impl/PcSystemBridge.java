@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.function.Consumer;
 
 /**
  * PC（桌面 JVM）端的默认桥接实现。
@@ -18,6 +19,34 @@ import java.nio.file.StandardOpenOption;
  */
 public final class PcSystemBridge implements ISystemBridge {
     private static final Logger LOGGER = LoggerFactory.getLogger("shizukubridge_lib");
+
+    private static volatile Consumer<String> soundHandler;
+
+    /**
+     * 注册客户端提示音播放器（由客户端入口在 Minecraft 声音系统可用时设置）。
+     *
+     * @param handler 接收 soundId 并返回是否已处理的函数；传 {@code null} 取消注册
+     */
+    public static void setSoundHandler(Consumer<String> handler) {
+        soundHandler = handler;
+    }
+
+    /**
+     * 尝试通过已注册的客户端播放器播放提示音。
+     */
+    public static boolean tryPlayRegisteredSound(String soundId) {
+        Consumer<String> handler = soundHandler;
+        if (handler == null) {
+            return false;
+        }
+        try {
+            handler.accept(soundId);
+            return true;
+        } catch (Throwable t) {
+            LOGGER.warn("Registered sound handler failed for soundId={}", soundId, t);
+            return false;
+        }
+    }
 
     /**
      * 使用 NIO 读取文件全部字节。失败时记录警告并返回 {@code null}。
@@ -69,10 +98,14 @@ public final class PcSystemBridge implements ISystemBridge {
     }
 
     /**
-     * PC 端暂未实现真实提示音播放，仅打印日志。
+     * 优先使用客户端注册的 Minecraft 声音播放器播放提示音；无播放器时仅打印日志。
      */
     @Override
     public void playSystemSound(String soundId) {
+        if (tryPlayRegisteredSound(soundId)) {
+            LOGGER.info("[Client] playSystemSound played (soundId={})", soundId);
+            return;
+        }
         LOGGER.info("[PC] playSystemSound is not implemented yet (soundId={})", soundId);
     }
 

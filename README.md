@@ -11,7 +11,7 @@ ShizukuBridge Android 客户端（HTTPS 客户端）
         ▼
 ShizukuBridgeLib 本地 HTTPS 服务器（默认 127.0.0.1:47110）
         ▼
-ISystemBridge / PcSystemBridge
+ISystemBridge / AndroidSystemBridge（Android） / PcSystemBridge（PC）
 ```
 
 - 默认端口：`47110`（与旧版 ShizukuBridge 应用监听端口一致；`ShizukuBridge` 客户端固定连接 `https://127.0.0.1:47110`）。
@@ -46,7 +46,9 @@ token=从 ShizukuBridge 应用复制的 Token
 
 > 当前版 ShizukuBridge 已使用 Android Keystore AES-256-GCM 加密保存 Token（并删除迁移后的旧明文 `token.txt`），请通过应用界面「复制 Token」后写入配置或 Token 文件。
 
-> `PcSystemBridge` 的震动和提示音目前仅记录日志，不产生真实设备效果；文件读写使用 `java.nio.file`。
+> 文件读写使用 `java.nio.file`。客户端下 `playSystemSound` 优先通过 Minecraft 声音系统播放合法声音 ID；
+> Android 端 `AndroidSystemBridge` 会尝试通过反射调用系统 `Vibrator` / `RingtoneManager`，若当前运行时无法访问 Android 框架则降级为日志输出；
+> PC 端震动仍仅记录日志。
 
 ## Termux 构建
 
@@ -62,8 +64,8 @@ cd /data/data/com.termux/files/home/mc_mods_src/ShizukuBridgeLib
 
 产物：
 
-- `build/libs/shizukubridge-lib-1.1.0.jar`：可放入 `mods/` 的 Remapped 构建产物
-- `build/libs/shizukubridge-lib-1.1.0-sources.jar`：源码包
+- `build/libs/shizukubridge-lib-1.1.1.jar`：可放入 `mods/` 的 Remapped 构建产物
+- `build/libs/shizukubridge-lib-1.1.1-sources.jar`：源码包
 
 ## HTTPS API
 
@@ -110,7 +112,7 @@ curl --cacert /path/to/localhost.cer -X POST https://127.0.0.1:47110/api/hello \
 | `/shizukubridge read <path>` | 通过 `ISystemBridge.readFile` 读取文件并显示大小与内容预览 |
 | `/shizukubridge write <path> <content>` | 通过 `ISystemBridge.writeFile` 写入 UTF-8 文本（自动创建父目录） |
 | `/shizukubridge sound <soundId>` | 调用 `ISystemBridge.playSystemSound` |
-| `/shizukubridge vibrate <milliseconds>` | 调用 `ISystemBridge.vibrate`（0~60000 ms） |
+| `/shizukubridge vibrate [milliseconds]` | 调用 `ISystemBridge.vibrate`（0~60000 ms，省略时默认 200 ms） |
 | `/shizukubridge start` / `stop` / `restart` | 启动、停止或重启本地 HTTPS 服务（重启会重新加载配置） |
 | `/shizukubridge selftest` | 运行完整自测：Token/服务状态、文件读写往返、全部 HTTPS 接口与鉴权/参数错误校验 |
 
@@ -126,11 +128,11 @@ curl --cacert /path/to/localhost.cer -X POST https://127.0.0.1:47110/api/hello \
 
 ## 在模组中直接调用
 
-把 `shizukubridge-lib-1.1.0.jar` 放到你的模组项目的 `libs/` 目录并声明依赖：
+把 `shizukubridge-lib-1.1.1.jar` 放到你的模组项目的 `libs/` 目录并声明依赖：
 
 ```groovy
 dependencies {
-    modImplementation files("libs/shizukubridge-lib-1.1.0.jar")
+    modImplementation files("libs/shizukubridge-lib-1.1.1.jar")
 }
 ```
 
@@ -156,18 +158,18 @@ public class Example {
 | 类 | 路径 | 说明 |
 | --- | --- | --- |
 | `ShizukuBridgeLib` | `src/main/java/com/hongzhong/shizukubridge/lib/ShizukuBridgeLib.java` | Fabric 主入口：选择桥接实现、加载 Token 配置并启动本地 HTTPS 服务 |
-| `PlatformUtil` | `src/main/java/com/hongzhong/shizukubridge/lib/util/PlatformUtil.java` | 基于 `System.getProperty("os.name")` 的 `isAndroid()` / `isWindows()` |
+| `PlatformUtil` | `src/main/java/com/hongzhong/shizukubridge/lib/util/PlatformUtil.java` | 综合 `os.name`、JVM 名称、Android 环境变量与系统目录的 `isAndroid()` / `isWindows()` |
 | `ISystemBridge` | `src/main/java/com/hongzhong/shizukubridge/lib/api/ISystemBridge.java` | 核心接口：`readFile` / `writeFile` / `playSystemSound` / `vibrate` |
-| `PcSystemBridge` | `src/main/java/com/hongzhong/shizukubridge/lib/impl/PcSystemBridge.java` | 默认实现：`java.nio.file` 文件读写；震动与提示音仅记录日志 |
+| `PcSystemBridge` | `src/main/java/com/hongzhong/shizukubridge/lib/impl/PcSystemBridge.java` | PC 实现：`java.nio.file` 文件读写；振动仅记录日志；提示音优先使用客户端声音播放器 |
+| `AndroidSystemBridge` | `src/main/java/com/hongzhong/shizukubridge/lib/impl/AndroidSystemBridge.java` | Android 实现：复用文件读写；反射调用系统提示音与震动，失败时降级日志 |
 | `BridgeServerConfig` | `src/main/java/com/hongzhong/shizukubridge/lib/server/BridgeServerConfig.java` | 读取 Token 与端口配置 |
 | `LocalHttpsBridgeServer` | `src/main/java/com/hongzhong/shizukubridge/lib/server/LocalHttpsBridgeServer.java` | `com.sun.net.httpserver.HttpsServer` 实现：TLS、Token 常量时间校验、路由与 JSON 响应 |
 | `JsonUtil` | `src/main/java/com/hongzhong/shizukubridge/lib/util/JsonUtil.java` | 无额外依赖的轻量 JSON 编解码 |
 
 ## 平台检测与文件行为
 
-- `PlatformUtil.isAndroid()`：`os.name` 小写后包含 `"android"`。
+- `PlatformUtil.isAndroid()`：`os.name` / JVM 名称包含 Android 或 Dalvik、存在 `ANDROID_ROOT` / `ANDROID_DATA` 等环境变量，或存在 `/system/build.prop`、`/system/framework`、`/apex/com.android.art` 时即判定为 Android；移动端启动器默认 `os.name=Linux` 时也可自动识别。
 - `PlatformUtil.isWindows()`：`os.name` 小写后以 `"windows"` 开头。
-- 部分移动端 JVM 启动器默认把 `os.name` 设为 `Linux`，需要 `-Dos.name=Android` 才能被识别为 Android。
 - `readFile(path)`：失败返回 `null`；`writeFile(path, data)`：自动创建父目录并覆盖写入，失败返回 `false`；不向游戏抛异常。
 
 ## 持续集成（GitHub Actions）

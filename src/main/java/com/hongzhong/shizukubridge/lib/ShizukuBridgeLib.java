@@ -2,6 +2,7 @@ package com.hongzhong.shizukubridge.lib;
 
 import com.hongzhong.shizukubridge.lib.api.ISystemBridge;
 import com.hongzhong.shizukubridge.lib.command.ShizukuBridgeServerCommands;
+import com.hongzhong.shizukubridge.lib.impl.AndroidSystemBridge;
 import com.hongzhong.shizukubridge.lib.impl.PcSystemBridge;
 import com.hongzhong.shizukubridge.lib.server.BridgeServerConfig;
 import com.hongzhong.shizukubridge.lib.server.LocalHttpsBridgeServer;
@@ -25,7 +26,7 @@ public final class ShizukuBridgeLib implements ModInitializer {
     public static final String MOD_ID = "shizukubridge_lib";
 
     /** 兜底版本号；运行时优先读取 fabric.mod.json 展开后的模组版本。 */
-    public static final String VERSION = "1.1.0";
+    public static final String VERSION = "1.1.1";
 
     /** 库日志记录器。 */
     public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
@@ -55,14 +56,12 @@ public final class ShizukuBridgeLib implements ModInitializer {
     /**
      * 按平台选择默认桥接实现。
      *
-     * <p>PC 端使用 {@link PcSystemBridge}。Android 端目前同样回退到
-     * {@link PcSystemBridge}，避免在缺少平台专用实现时影响本地 HTTPS 服务启动。</p>
+     * <p>PC 端使用 {@link PcSystemBridge}；Android 端使用 {@link AndroidSystemBridge}，
+     * 文件读写复用 NIO，提示音与震动尝试通过反射调用 Android 框架 API。</p>
      */
     private static ISystemBridge selectBridge() {
         if (PlatformUtil.isAndroid()) {
-            LOGGER.warn(
-                    "Android environment detected; using PcSystemBridge as the local ISystemBridge implementation"
-            );
+            return new AndroidSystemBridge();
         }
         return new PcSystemBridge();
     }

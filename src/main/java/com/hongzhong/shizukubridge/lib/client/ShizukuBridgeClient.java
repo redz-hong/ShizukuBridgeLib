@@ -1,6 +1,7 @@
 package com.hongzhong.shizukubridge.lib.client;
 
 import com.hongzhong.shizukubridge.lib.command.BridgeCommandTree;
+import com.hongzhong.shizukubridge.lib.impl.PcSystemBridge;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
@@ -35,6 +36,11 @@ public final class ShizukuBridgeClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        PcSystemBridge.setSoundHandler(soundId -> {
+            if (!ClientSoundPlayer.play(soundId)) {
+                throw new IllegalArgumentException("Unknown or invalid soundId: " + soundId);
+            }
+        });
         ClientCommandRegistrationCallback.EVENT.register(
                 (dispatcher, registryAccess) -> BridgeCommandTree.register(dispatcher, CLIENT_ADAPTER)
         );

@@ -81,6 +81,10 @@ public final class BridgeCommandTree {
                                                 StringArgumentType.getString(ctx, "soundId")
                                         ))))
                         .then(LiteralArgumentBuilder.<S>literal("vibrate")
+                                .executes(ctx -> BridgeTestActions.vibrate(
+                                        feedback(ctx.getSource(), adapter),
+                                        200
+                                ))
                                 .then(RequiredArgumentBuilder.<S, Integer>argument(
                                                 "milliseconds",
                                                 IntegerArgumentType.integer(0, 60_000)

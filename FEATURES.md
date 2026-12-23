@@ -15,7 +15,7 @@ ShizukuBridgeLib —— 当前代码功能总结
 - 模组 ID：shizukubridge_lib
 - 包名：com.hongzhong.shizukubridge.lib
 - Maven group：com.hongzhong.shizukubridge.lib
-- 版本：mod_version 1.1.0
+- 版本：mod_version 1.1.1
 - 产物名：archives_base_name = shizukubridge-lib
 - Minecraft / Fabric / Java：
   * Minecraft 1.21.1
@@ -42,8 +42,8 @@ ShizukuBridgeLib —— 当前代码功能总结
     LICENSE_shizukubridge-lib。
 - 构建命令：./gradlew build
 - 产物：
-  * build/libs/shizukubridge-lib-1.1.0.jar（Remapped 构建产物）
-  * build/libs/shizukubridge-lib-1.1.0-sources.jar（源码包）
+  * build/libs/shizukubridge-lib-1.1.1.jar（Remapped 构建产物）
+  * build/libs/shizukubridge-lib-1.1.1-sources.jar（源码包）
 - 入口：com.hongzhong.shizukubridge.lib.ShizukuBridgeLib
   （实现 net.fabricmc.api.ModInitializer，声明于 fabric.mod.json 的
   entrypoints.main）；客户端入口
@@ -51,7 +51,7 @@ ShizukuBridgeLib —— 当前代码功能总结
   （实现 ClientModInitializer，声明于 entrypoints.client）
 - 公开静态成员：
   * MOD_ID = "shizukubridge_lib"
-  * VERSION = "1.1.0"
+  * VERSION = "1.1.1"
   * LOGGER（SLF4J Logger）
   * getBridge()：获取当前 ISystemBridge 实例
   * getHttpsServer()：获取 LocalHttpsBridgeServer 实例，未启动时为 null
@@ -74,7 +74,8 @@ ShizukuBridgeLib —— 当前代码功能总结
   * 未配置 Token 时服务器不启动，只在日志中输出错误与配置文件路径。
 - 调用链路：
   Fabric Loader 调用 ShizukuBridgeLib.onInitialize()
-    → selectBridge() 选择 ISystemBridge 实现（当前统一为 PcSystemBridge）
+    → selectBridge() 按平台选择 ISystemBridge 实现（Android 用
+      AndroidSystemBridge，PC 用 PcSystemBridge）
     → 保存到静态 bridge，供其他模组通过 getBridge() 获取
     → 记录平台信息（PlatformUtil.isAndroid/isWindows）与实现类名
     → startHttpsServer(selectedBridge)
@@ -88,7 +89,7 @@ ShizukuBridgeLib —— 当前代码功能总结
     → LocalHttpsBridgeServer（2 线程 daemon 线程池）
     → 方法校验 → 读取请求体（上限 1MiB）→ Token 校验 → 路径检查
     → JSON 解析 → 路由
-    → ISystemBridge（PcSystemBridge）或内置响应
+    → ISystemBridge（AndroidSystemBridge / PcSystemBridge）或内置响应
     → 统一 JSON 响应。
 - 服务端启停由 mod 生命周期控制：正常运行的服务器不会空闲自动退出，
   只在调用 /api/shutdown、JVM 关闭或启动失败清理时停止。
@@ -97,11 +98,8 @@ ShizukuBridgeLib —— 当前代码功能总结
 三、初始化与服务生命周期
 --------------------------------------------------------------------
 1. ShizukuBridgeLib.onInitialize()
-   - 调用 selectBridge() 获取 ISystemBridge（当前始终返回
-     new PcSystemBridge()）；
-   - 若 PlatformUtil.isAndroid() 为 true，记录警告日志：
-     “Android environment detected; using PcSystemBridge as the local
-     ISystemBridge implementation”；
+   - 调用 selectBridge() 获取 ISystemBridge：PlatformUtil.isAndroid()
+     为 true 时返回 AndroidSystemBridge，否则返回 PcSystemBridge；
    - 将实现保存到 volatile 静态字段 bridge；
    - 输出日志：初始化完成、android/windows 平台判断、实现类名；
    - 调用 startHttpsServer(selected) 尝试启动本地 HTTPS 服务；
@@ -242,13 +240,13 @@ ShizukuBridgeLib —— 当前代码功能总结
 1. POST /api/hello
    - 请求体可空或 {}（非空时必须是 JSON 对象）；
    - 返回 data：
-     * version：ShizukuBridgeLib.getVersion()（当前为 "1.1.0"）
+     * version：ShizukuBridgeLib.getVersion()（当前为 "1.1.1"）
      * service："shizukubridge-lib"
      * port：配置的实际监听端口（整数）
      * android：PlatformUtil.isAndroid()（布尔）
      * windows：PlatformUtil.isWindows()（布尔）
    - 示例响应：
-     {"ok":true,"data":{"version":"1.1.0","service":"shizukubridge-lib",
+     {"ok":true,"data":{"version":"1.1.1","service":"shizukubridge-lib",
      "port":47110,"android":false,"windows":false}}
    - 客户端 ShizukuBridge 每 10 秒调用一次该接口做健康检查。
 
@@ -277,7 +275,9 @@ ShizukuBridgeLib —— 当前代码功能总结
    - soundId 缺失或不是字符串返回 400 missing_sound_id；
    - 调用 bridge.playSystemSound(soundId)；
    - 返回 data.played：true（固定值）；
-   - PcSystemBridge 当前仅记录日志，不产生真实设备提示音。
+   - 客户端下优先通过 Minecraft 声音系统播放合法 soundId
+     （ClientSoundPlayer）；Android 端尝试反射调用 RingtoneManager，
+     不可用时降级为日志。
 
 5. POST /api/vibrate
    - 请求参数：milliseconds（数字，必填，范围 0~60000，含边界）；
@@ -286,7 +286,8 @@ ShizukuBridgeLib —— 当前代码功能总结
      400 invalid_milliseconds；
    - 调用 bridge.vibrate(milliseconds)；
    - 返回 data.vibrated：true（固定值）；
-   - PcSystemBridge 当前仅记录日志，不产生真实震动。
+   - Android 端尝试反射调用系统 Vibrator（VibrationEffect/长时震动），
+     不可用时降级为日志；PC 端仅记录日志。
 
 6. POST /api/shutdown
    - 不要求业务参数（请求体仍需合法 JSON 对象，可传 {}）；
@@ -299,13 +300,18 @@ ShizukuBridgeLib —— 当前代码功能总结
 七、平台检测与系统桥接实现
 --------------------------------------------------------------------
 1. PlatformUtil
-   - 仅读取 JVM 系统属性 os.name，不依赖 Android / Windows 专属类，
-     同一份字节码可在 PC 与 Android JVM 加载；
-   - 读取值为 null 时按空字符串处理，并转小写（Locale.ROOT）；
-   - isAndroid()：os.name 包含 "android"；
-   - isWindows()：os.name 以 "windows" 开头；
-   - 注意：部分移动端 JVM 启动器默认 os.name=Linux，此时需通过
-     -Dos.name=Android 才能被识别为 Android。
+   - 不直接引用 Android / Windows 专属类，同一份字节码可在 PC 与
+     Android JVM 加载；
+   - 读取属性为 null 时按空字符串处理，并转小写（Locale.ROOT）；
+   - isAndroid()：满足任一条件即返回 true：
+     * os.name 包含 "android"；
+     * java.vm.name / java.runtime.name 包含 android 或 dalvik；
+     * 存在 ANDROID_ROOT / ANDROID_DATA / ANDROID_ART_ROOT /
+       ANDROID_STORAGE 环境变量；
+     * 存在 /system/build.prop、/system/framework 或
+       /apex/com.android.art 路径；
+     因此移动端启动器默认 os.name=Linux 时也能自动识别；
+   - isWindows()：os.name 以 "windows" 开头。
 2. ISystemBridge
    - 位于 com.hongzhong.shizukubridge.lib.api；
    - 方法：
@@ -316,7 +322,7 @@ ShizukuBridgeLib —— 当前代码功能总结
      * void vibrate(long milliseconds)：触发震动；
    - 桥接实现方法不向游戏抛异常；其他模组应通过
      ShizukuBridgeLib.getBridge() 获取实例，不自行实例化实现类。
-3. PcSystemBridge（当前默认且唯一的实现）
+3. PcSystemBridge（PC 实现）
    - 位于 com.hongzhong.shizukubridge.lib.impl；
    - readFile：
      * path 为 null 或空字符串：记录 warn 日志并返回 null；
@@ -330,16 +336,19 @@ ShizukuBridgeLib —— 当前代码功能总结
      * Files.write 使用 CREATE、TRUNCATE_EXISTING、WRITE 覆盖写入；
      * 捕获 IOException、InvalidPathException、SecurityException，
        记录 warn 日志并返回 false。
-   - playSystemSound：仅输出 info 日志
-     “[PC] playSystemSound is not implemented yet (soundId=...)”；
+   - playSystemSound：优先调用客户端注册的 Minecraft 声音播放器
+     （ClientSoundPlayer），无播放器或 soundId 非法时输出 info 日志；
    - vibrate：仅输出 info 日志
      “[PC] vibrate is not implemented yet (milliseconds=...)”；
-   - Android 环境下 ShizukuBridgeLib.selectBridge() 会输出 warn 日志，
-     但仍回退使用 PcSystemBridge。
-4. 扩展方式
-   - 如需真实 Android 端提示音/震动，可在保持 ISystemBridge 接口不变的
-     前提下新增平台专用实现，并在 ShizukuBridgeLib.selectBridge() 中
-     按 PlatformUtil 选择。
+4. AndroidSystemBridge（Android 实现）
+   - 位于 com.hongzhong.shizukubridge.lib.impl；
+   - 文件 readFile / writeFile 委托 PcSystemBridge；
+   - playSystemSound：优先 Minecraft 客户端声音播放器，否则通过反射
+     调用 RingtoneManager 播放通知/铃声/闹钟提示音，失败时记录日志；
+   - vibrate：通过反射获取 ActivityThread/AppGlobals 的 Application，
+     调用 getSystemService("vibrator")，优先 VibrationEffect.createOneShot，
+     回退 vibrate(long)，失败时记录日志；
+   - 所有反射调用失败均不影响游戏与 HTTPS 服务。
 
 --------------------------------------------------------------------
 八、Token、TLS 证书与安全机制
@@ -411,7 +420,7 @@ ShizukuBridgeLib —— 当前代码功能总结
 --------------------------------------------------------------------
 - schemaVersion：1
 - id：shizukubridge_lib
-- version："${version}"（构建时由 processResources 展开为 1.1.0）
+- version："${version}"（构建时由 processResources 展开为 1.1.1）
 - name：ShizukuBridge Lib
 - description：Fabric library mod providing a platform-aware system
   bridge API for ShizukuBridge.
@@ -466,7 +475,11 @@ src/main/：
                                  提供 getBridge 与 getHttpsServer
   * api/ISystemBridge.java      系统桥接接口：readFile / writeFile /
                                  playSystemSound / vibrate
-  * impl/PcSystemBridge.java    默认实现：NIO 文件读写；提示音/震动仅日志
+  * impl/PcSystemBridge.java    PC 实现：NIO 文件读写；提示音走客户端播放器
+                                 （回退日志）；震动仅日志
+  * impl/AndroidSystemBridge.java
+                                 Android 实现：复用文件读写；反射调用系统
+                                 提示音与震动，失败回退日志
   * server/BridgeServerConfig.java
                                  配置路径、Token 与端口加载、优先级处理
   * server/LocalHttpsBridgeServer.java
@@ -485,18 +498,20 @@ src/main/：
   * command/ShizukuBridgeServerCommands.java
                                  服务端指令注册（OP 权限等级 2）
   * client/ShizukuBridgeClient.java
-                                 客户端入口：注册客户端指令
+                                 客户端入口：注册声音播放器与客户端指令
+  * client/ClientSoundPlayer.java
+                                 通过 Minecraft SoundManager 播放 soundId
   * util/JsonUtil.java          轻量 JSON 解析与序列化（对象/数组/字符串/
                                  数字/布尔/null），无第三方依赖
-  * util/PlatformUtil.java      基于 os.name 的 isAndroid / isWindows
+  * util/PlatformUtil.java      多信号 Android 检测与 Windows 检测（isAndroid/isWindows）
 
 --------------------------------------------------------------------
 十二、当前验收要点与自测
 --------------------------------------------------------------------
 已完成的构建与测试：
 - ./gradlew build 通过（BUILD SUCCESSFUL）；
-- 生成 build/libs/shizukubridge-lib-1.1.0.jar 与
-  build/libs/shizukubridge-lib-1.1.0-sources.jar；
+- 生成 build/libs/shizukubridge-lib-1.1.1.jar 与
+  build/libs/shizukubridge-lib-1.1.1-sources.jar；
 - HTTPS 冒烟测试全部通过，覆盖：
   * Token 正确时 /api/hello 返回 200 与 data 字段；
   * Token 缺失/错误返回 401 unauthorized；
@@ -529,7 +544,8 @@ src/main/：
   调用 ISystemBridge；初始化前调用抛出 IllegalStateException；
 - PcSystemBridge 文件读写不向游戏抛异常，readFile 失败返回 null，
   writeFile 失败返回 false；
-- PcSystemBridge 的提示音与震动仅记录日志，不产生真实设备效果。
+- 客户端提示音由 Minecraft 声音系统播放；Android 端提示音/震动在运行时
+  允许时通过 Android 框架生效，否则安全降级为日志；PC 端震动仅记录日志。
 
 
 --------------------------------------------------------------------
@@ -545,7 +561,7 @@ src/main/：
   * read <path>：通过 ISystemBridge.readFile 读取并预览；
   * write <path> <content>：通过 ISystemBridge.writeFile 写入 UTF-8 文本；
   * sound <soundId>：调用 playSystemSound；
-  * vibrate <milliseconds>：调用 vibrate（0~60000 ms）；
+  * vibrate [milliseconds]：调用 vibrate（0~60000 ms，省略时默认 200 ms）；
   * start / stop / restart：启动、停止或重启本地 HTTPS 服务；
   * selftest：完整自测（Token、服务、文件往返、HTTPS 鉴权/参数错误、
     writeFile/readFile/vibrate/playSystemSound 接口）。
