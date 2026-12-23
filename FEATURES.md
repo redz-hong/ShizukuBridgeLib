@@ -15,7 +15,7 @@ ShizukuBridgeLib —— 当前代码功能总结
 - 模组 ID：shizukubridge_lib
 - 包名：com.hongzhong.shizukubridge.lib
 - Maven group：com.hongzhong.shizukubridge.lib
-- 版本：mod_version 1.2.0
+- 版本：mod_version 1.2.1
 - 产物名：archives_base_name = shizukubridge-lib
 - Minecraft / Fabric / Java：
   * Minecraft 1.21.1
@@ -42,8 +42,8 @@ ShizukuBridgeLib —— 当前代码功能总结
     LICENSE_shizukubridge-lib。
 - 构建命令：./gradlew build
 - 产物：
-  * build/libs/shizukubridge-lib-1.2.0.jar（Remapped 构建产物）
-  * build/libs/shizukubridge-lib-1.2.0-sources.jar（源码包）
+  * build/libs/shizukubridge-lib-1.2.1.jar（Remapped 构建产物）
+  * build/libs/shizukubridge-lib-1.2.1-sources.jar（源码包）
 - 入口：com.hongzhong.shizukubridge.lib.ShizukuBridgeLib
   （实现 net.fabricmc.api.ModInitializer，声明于 fabric.mod.json 的
   entrypoints.main）；客户端入口
@@ -51,7 +51,7 @@ ShizukuBridgeLib —— 当前代码功能总结
   （实现 ClientModInitializer，声明于 entrypoints.client）
 - 公开静态成员：
   * MOD_ID = "shizukubridge_lib"
-  * VERSION = "1.2.0"
+  * VERSION = "1.2.1"
   * LOGGER（SLF4J Logger）
   * getBridge()：获取当前 ISystemBridge 实例
   * getHttpsServer()：获取 LocalHttpsBridgeServer 实例，未启动时为 null
@@ -244,13 +244,13 @@ ShizukuBridgeLib —— 当前代码功能总结
 1. POST /api/hello
    - 请求体可空或 {}（非空时必须是 JSON 对象）；
    - 返回 data：
-     * version：ShizukuBridgeLib.getVersion()（当前为 "1.2.0"）
+     * version：ShizukuBridgeLib.getVersion()（当前为 "1.2.1"）
      * service："shizukubridge-lib"
      * port：配置的实际监听端口（整数）
      * android：PlatformUtil.isAndroid()（布尔）
      * windows：PlatformUtil.isWindows()（布尔）
    - 示例响应：
-     {"ok":true,"data":{"version":"1.2.0","service":"shizukubridge-lib",
+     {"ok":true,"data":{"version":"1.2.1","service":"shizukubridge-lib",
      "port":47110,"android":false,"windows":false}}
    - 客户端 ShizukuBridge 每 10 秒调用一次该接口做健康检查。
 
@@ -350,8 +350,9 @@ ShizukuBridgeLib —— 当前代码功能总结
    - playSystemSound：优先 Minecraft 客户端声音播放器，否则通过反射
      调用 RingtoneManager 播放通知/铃声/闹钟提示音，失败时记录日志；
    - vibrate：通过反射获取 ActivityThread/AppGlobals 的 Application，
-     调用 getSystemService("vibrator")，优先 VibrationEffect.createOneShot，
-     回退 vibrate(long)，失败时记录日志；
+     调用 getSystemService("vibrator_manager"/"vibrator")，优先
+     VibrationEffect.createOneShot，回退 vibrate(long)；独立 JVM 无法访问
+     Android 框架时回退执行 cmd vibrator_manager / cmd vibrator，仍失败时记录日志；
    - 所有反射调用失败均不影响游戏与 HTTPS 服务。
 
 --------------------------------------------------------------------
@@ -424,7 +425,7 @@ ShizukuBridgeLib —— 当前代码功能总结
 --------------------------------------------------------------------
 - schemaVersion：1
 - id：shizukubridge_lib
-- version："${version}"（构建时由 processResources 展开为 1.2.0）
+- version："${version}"（构建时由 processResources 展开为 1.2.1）
 - name：ShizukuBridge Lib
 - description：Fabric library mod providing a platform-aware system
   bridge API for ShizukuBridge.
@@ -452,6 +453,7 @@ ShizukuBridgeLib —— 当前代码功能总结
 - 构建 JAR 内容：
   * 编译后的全部类（含内部类）；
   * fabric.mod.json；
+  * assets/shizukubridge_lib/icon.png；
   * shizukubridge-lib/localhost.p12 与 localhost.cer；
   * LICENSE_shizukubridge-lib；
   * META-INF/MANIFEST.MF。
@@ -476,7 +478,9 @@ ShizukuBridgeLib —— 当前代码功能总结
 - .github/workflows/ci.yml      GitHub Actions CI：JDK 21 构建与产物上传
 
 src/main/：
-- resources/fabric.mod.json     模组元数据、入口点与依赖约束
+- resources/fabric.mod.json     模组元数据、入口点、图标与依赖约束
+- resources/assets/shizukubridge_lib/icon.png
+                                模组列表图标（修复 broken icon 警告）
 - resources/shizukubridge-lib/localhost.p12
                                 服务端 TLS 私钥与自签名证书（PKCS12）
 - resources/shizukubridge-lib/localhost.cer
@@ -491,7 +495,8 @@ src/main/：
                                  （回退日志）；震动仅日志
   * impl/AndroidSystemBridge.java
                                  Android 实现：复用文件读写；反射调用系统
-                                 提示音与震动，失败回退日志
+                                 提示音与震动，独立 JVM 下震动回退系统命令，
+                                 失败回退日志
   * server/BridgeServerConfig.java
                                  配置路径、端口加载；.sbltoken 慢哈希凭据
                                  加载、旧明文迁移与清理、saveToken/savePort
@@ -530,8 +535,8 @@ src/main/：
 --------------------------------------------------------------------
 已完成的构建与测试：
 - ./gradlew build 通过（BUILD SUCCESSFUL）；
-- 生成 build/libs/shizukubridge-lib-1.2.0.jar 与
-  build/libs/shizukubridge-lib-1.2.0-sources.jar；
+- 生成 build/libs/shizukubridge-lib-1.2.1.jar 与
+  build/libs/shizukubridge-lib-1.2.1-sources.jar；
 - HTTPS 冒烟测试全部通过，覆盖：
   * Token 正确时 /api/hello 返回 200 与 data 字段；
   * Token 缺失/错误返回 401 unauthorized；

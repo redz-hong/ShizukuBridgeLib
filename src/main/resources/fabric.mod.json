@@ -4,6 +4,7 @@
   "version": "${version}",
   "name": "ShizukuBridge Lib",
   "description": "Fabric library mod providing a platform-aware system bridge API for ShizukuBridge.",
+  "icon": "assets/shizukubridge_lib/icon.png",
   "authors": [
     "redz-hong"
   ],
