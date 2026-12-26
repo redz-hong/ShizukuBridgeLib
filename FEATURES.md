@@ -720,8 +720,9 @@ src/main/：
   * token / token status / token set <token> / token clear：查看 Token
     哈希文件状态、以慢哈希写入 Token、删除 Token 文件；
   * tts <text> / tts options <rate> <pitch> <volume> <text>：TTS 任务入队；
-  * notify <title> <content> / notify options <priority> <sound> <title> <content>：
-    自定义通知入队（priority low/default/high，sound 支持内置提示音名或 URI）；
+  * notify <title> [content] / notify options <priority> <sound> <title> [content]：
+    自定义通知入队（priority low/default/high，sound 支持内置提示音名或 URI；
+    省略 content 时默认使用 title，含中文或空格的参数需用双引号包裹）；
   * shell <command>：普通模式仅白名单命令可入队，作者模式跳过白名单并广播红色警告；
   * dev unlock <password>：PBKDF2-SHA256 210000 次迭代校验作者密码并仅内存开启 devMode；
   * dev status / dev lock：查看或立即锁定 devMode；

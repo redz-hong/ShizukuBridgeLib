@@ -154,32 +154,69 @@ public final class BridgeCommandTree {
 
         if (includeServerOperations) {
             // 以下指令仅在服务端指令树注册，所有安全判定（Shell 白名单/作者模式）均在服务端完成。
+            // 注意：options 分支与直接参数分支必须分别 then 到 tts/notify 节点上，
+            // 不能把直接参数分支误挂到 options 字面量节点下。
+            LiteralArgumentBuilder<S> ttsOptions = LiteralArgumentBuilder.<S>literal("options")
+                    .then(RequiredArgumentBuilder.<S, Double>argument(
+                                    "rate",
+                                    DoubleArgumentType.doubleArg(0.1, 4.0)
+                            )
+                            .then(RequiredArgumentBuilder.<S, Double>argument(
+                                            "pitch",
+                                            DoubleArgumentType.doubleArg(0.1, 4.0)
+                                    )
+                                    .then(RequiredArgumentBuilder.<S, Double>argument(
+                                                    "volume",
+                                                    DoubleArgumentType.doubleArg(0.0, 1.0)
+                                            )
+                                            .then(RequiredArgumentBuilder.<S, String>argument(
+                                                            "text",
+                                                            StringArgumentType.greedyString()
+                                                    )
+                                                    .executes(ctx -> BridgeTestActions.tts(
+                                                            feedback(ctx.getSource(), adapter),
+                                                            StringArgumentType.getString(ctx, "text"),
+                                                            DoubleArgumentType.getDouble(ctx, "rate"),
+                                                            DoubleArgumentType.getDouble(ctx, "pitch"),
+                                                            DoubleArgumentType.getDouble(ctx, "volume")
+                                                    ))))));
+
+            // 省略正文时默认用标题作为正文，支持 /sbl notify "标题"
+            LiteralArgumentBuilder<S> notifyOptions = LiteralArgumentBuilder.<S>literal("options")
+                    .then(RequiredArgumentBuilder.<S, String>argument(
+                                    "priority",
+                                    StringArgumentType.word()
+                            )
+                            .then(RequiredArgumentBuilder.<S, String>argument(
+                                            "sound",
+                                            StringArgumentType.string()
+                                    )
+                                    .then(RequiredArgumentBuilder.<S, String>argument(
+                                                    "title",
+                                                    StringArgumentType.string()
+                                            )
+                                            .executes(ctx -> BridgeTestActions.notify(
+                                                    feedback(ctx.getSource(), adapter),
+                                                    StringArgumentType.getString(ctx, "title"),
+                                                    StringArgumentType.getString(ctx, "title"),
+                                                    StringArgumentType.getString(ctx, "priority"),
+                                                    StringArgumentType.getString(ctx, "sound")
+                                            ))
+                                            .then(RequiredArgumentBuilder.<S, String>argument(
+                                                            "content",
+                                                            StringArgumentType.greedyString()
+                                                    )
+                                                    .executes(ctx -> BridgeTestActions.notify(
+                                                            feedback(ctx.getSource(), adapter),
+                                                            StringArgumentType.getString(ctx, "title"),
+                                                            StringArgumentType.getString(ctx, "content"),
+                                                            StringArgumentType.getString(ctx, "priority"),
+                                                            StringArgumentType.getString(ctx, "sound")
+                                                    ))))));
+
             rootBuilder
                     .then(LiteralArgumentBuilder.<S>literal("tts")
-                            .then(LiteralArgumentBuilder.<S>literal("options")
-                                    .then(RequiredArgumentBuilder.<S, Double>argument(
-                                                    "rate",
-                                                    DoubleArgumentType.doubleArg(0.1, 4.0)
-                                            )
-                                            .then(RequiredArgumentBuilder.<S, Double>argument(
-                                                            "pitch",
-                                                            DoubleArgumentType.doubleArg(0.1, 4.0)
-                                                    )
-                                                    .then(RequiredArgumentBuilder.<S, Double>argument(
-                                                                    "volume",
-                                                                    DoubleArgumentType.doubleArg(0.0, 1.0)
-                                                            )
-                                                            .then(RequiredArgumentBuilder.<S, String>argument(
-                                                                            "text",
-                                                                            StringArgumentType.greedyString()
-                                                                    )
-                                                                    .executes(ctx -> BridgeTestActions.tts(
-                                                                            feedback(ctx.getSource(), adapter),
-                                                                            StringArgumentType.getString(ctx, "text"),
-                                                                            DoubleArgumentType.getDouble(ctx, "rate"),
-                                                                            DoubleArgumentType.getDouble(ctx, "pitch"),
-                                                                            DoubleArgumentType.getDouble(ctx, "volume")
-                                                                    ))))))
+                            .then(ttsOptions)
                             .then(RequiredArgumentBuilder.<S, String>argument(
                                             "text",
                                             StringArgumentType.greedyString()
@@ -190,36 +227,21 @@ public final class BridgeCommandTree {
                                             1.0,
                                             1.0,
                                             1.0
-                                            )))))
+                                    ))))
                     .then(LiteralArgumentBuilder.<S>literal("notify")
-                            .then(LiteralArgumentBuilder.<S>literal("options")
-                                    .then(RequiredArgumentBuilder.<S, String>argument(
-                                                    "priority",
-                                                    StringArgumentType.word()
-                                            )
-                                            .then(RequiredArgumentBuilder.<S, String>argument(
-                                                            "sound",
-                                                            StringArgumentType.string()
-                                                    )
-                                                    .then(RequiredArgumentBuilder.<S, String>argument(
-                                                                    "title",
-                                                                    StringArgumentType.string()
-                                                            )
-                                                            .then(RequiredArgumentBuilder.<S, String>argument(
-                                                                            "content",
-                                                                            StringArgumentType.greedyString()
-                                                                    )
-                                                                    .executes(ctx -> BridgeTestActions.notify(
-                                                                            feedback(ctx.getSource(), adapter),
-                                                                            StringArgumentType.getString(ctx, "title"),
-                                                                            StringArgumentType.getString(ctx, "content"),
-                                                                            StringArgumentType.getString(ctx, "priority"),
-                                                                            StringArgumentType.getString(ctx, "sound")
-                                                                    ))))))
+                            .then(notifyOptions)
                             .then(RequiredArgumentBuilder.<S, String>argument(
                                             "title",
                                             StringArgumentType.string()
                                     )
+                                    // 省略正文时默认用标题作为正文，支持 /sbl notify "标题"
+                                    .executes(ctx -> BridgeTestActions.notify(
+                                            feedback(ctx.getSource(), adapter),
+                                            StringArgumentType.getString(ctx, "title"),
+                                            StringArgumentType.getString(ctx, "title"),
+                                            "default",
+                                            ""
+                                    ))
                                     .then(RequiredArgumentBuilder.<S, String>argument(
                                                     "content",
                                                     StringArgumentType.greedyString()
@@ -230,7 +252,7 @@ public final class BridgeCommandTree {
                                                     StringArgumentType.getString(ctx, "content"),
                                                     "default",
                                                     ""
-                                            ))))))
+                                            )))))
                     .then(LiteralArgumentBuilder.<S>literal("shell")
                             .then(RequiredArgumentBuilder.<S, String>argument(
                                             "command",

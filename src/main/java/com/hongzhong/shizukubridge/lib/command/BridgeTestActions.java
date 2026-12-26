@@ -245,9 +245,10 @@ public final class BridgeTestActions {
     }
 
     /**
-     * /sbl notify <title> <content> 或
-     * /sbl notify options <priority> <sound> <title> <content>
-     * 下发自定义通知任务；基础互动能力，不受 Shell 白名单限制。
+     * /sbl notify <title> [content] 或
+     * /sbl notify options <priority> <sound> <title> [content]
+     * 下发自定义通知任务；省略 content 时默认使用 title。
+     * 基础互动能力，不受 Shell 白名单限制。
      */
     public static int notify(
             Feedback feedback,

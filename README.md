@@ -138,7 +138,7 @@ curl --cacert /path/to/localhost.cer -X POST https://127.0.0.1:47110/api/hello \
 | `/shizukubridge sound <soundId>` | 把提示音命令加入队列，由 ShizukuBridge Android 客户端拉取播放 |
 | `/shizukubridge vibrate [milliseconds]` | 把震动命令加入队列，由 ShizukuBridge Android 客户端拉取执行（0~60000 ms，省略时默认 200 ms） |
 | `/sbl tts <text>` / `/sbl tts options <rate> <pitch> <volume> <text>` | 把 TTS 文本转语音任务加入队列（rate/pitch 0.1~4.0，volume 0~1，文本上限 500 字符），不受 Shell 白名单限制 |
-| `/sbl notify <title> <content>` / `/sbl notify options <priority> <sound> <title> <content>` | 把自定义通知任务加入队列（priority 为 low/default/high，sound 为 default/alarm/ringtone/none 或 content:// URI），不受 Shell 白名单限制 |
+| `/sbl notify <title> [content]` / `/sbl notify options <priority> <sound> <title> [content]` | 把自定义通知任务加入队列（priority 为 low/default/high，sound 为 default/alarm/ringtone/none 或 content:// URI；省略 content 时默认使用 title；含中文或空格的标题/正文需用双引号包裹），不受 Shell 白名单限制 |
 | `/sbl shell <command>` | 服务端前置校验后下发 Shell 任务：普通模式仅允许严格白名单内的只读/低危命令，越界命令直接拒绝且绝不入队；作者模式跳过白名单并广播红色全服警告，结果（exitCode/stdout/stderr）打印到聊天栏 |
 | `/sbl dev unlock <password>` | 使用 PBKDF2-HMAC-SHA256（210000 次迭代，硬编码随机盐）恒定时间校验作者密码，成功后仅在内存开启 `devMode`，绝不持久化 |
 | `/sbl dev status` | 查看当前 `devMode` 内存状态（MC 重启后自动失效） |
