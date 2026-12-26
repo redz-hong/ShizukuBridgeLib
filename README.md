@@ -72,8 +72,8 @@ cd /data/data/com.termux/files/home/mc_mods_src/ShizukuBridgeLib
 
 产物：
 
-- `build/libs/shizukubridge-lib-1.3.0.jar`：可放入 `mods/` 的 Remapped 构建产物
-- `build/libs/shizukubridge-lib-1.3.0-sources.jar`：源码包
+- `build/libs/shizukubridge-lib-1.3.1.jar`：可放入 `mods/` 的 Remapped 构建产物
+- `build/libs/shizukubridge-lib-1.3.1-sources.jar`：源码包
 
 ## HTTPS API
 
@@ -161,11 +161,11 @@ curl --cacert /path/to/localhost.cer -X POST https://127.0.0.1:47110/api/hello \
 
 ## 在模组中直接调用
 
-把 `shizukubridge-lib-1.3.0.jar` 放到你的模组项目的 `libs/` 目录并声明依赖：
+把 `shizukubridge-lib-1.3.1.jar` 放到你的模组项目的 `libs/` 目录并声明依赖：
 
 ```groovy
 dependencies {
-    modImplementation files("libs/shizukubridge-lib-1.3.0.jar")
+    modImplementation files("libs/shizukubridge-lib-1.3.1.jar")
 }
 ```
 

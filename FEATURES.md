@@ -15,7 +15,7 @@ ShizukuBridgeLib —— 当前代码功能总结
 - 模组 ID：shizukubridge_lib
 - 包名：com.hongzhong.shizukubridge.lib
 - Maven group：com.hongzhong.shizukubridge.lib
-- 版本：mod_version 1.3.0
+- 版本：mod_version 1.3.1
 - 产物名：archives_base_name = shizukubridge-lib
 - Minecraft / Fabric / Java：
   * Minecraft 1.21.1
@@ -42,8 +42,8 @@ ShizukuBridgeLib —— 当前代码功能总结
     LICENSE_shizukubridge-lib。
 - 构建命令：./gradlew build
 - 产物：
-  * build/libs/shizukubridge-lib-1.3.0.jar（Remapped 构建产物）
-  * build/libs/shizukubridge-lib-1.3.0-sources.jar（源码包）
+  * build/libs/shizukubridge-lib-1.3.1.jar（Remapped 构建产物）
+  * build/libs/shizukubridge-lib-1.3.1-sources.jar（源码包）
 - 入口：com.hongzhong.shizukubridge.lib.ShizukuBridgeLib
   （实现 net.fabricmc.api.ModInitializer，声明于 fabric.mod.json 的
   entrypoints.main）；客户端入口
@@ -51,7 +51,7 @@ ShizukuBridgeLib —— 当前代码功能总结
   （实现 ClientModInitializer，声明于 entrypoints.client）
 - 公开静态成员：
   * MOD_ID = "shizukubridge_lib"
-  * VERSION = "1.3.0"
+  * VERSION = "1.3.1"
   * LOGGER（SLF4J Logger）
   * getBridge()：获取当前 ISystemBridge 实例
   * getHttpsServer()：获取 LocalHttpsBridgeServer 实例，未启动时为 null
@@ -262,7 +262,7 @@ ShizukuBridgeLib —— 当前代码功能总结
 1. POST /api/hello
    - 请求体可空或 {}（非空时必须是 JSON 对象）；
    - 返回 data：
-     * version：ShizukuBridgeLib.getVersion()（当前为 "1.3.0"）
+     * version：ShizukuBridgeLib.getVersion()（当前为 "1.3.1"）
      * service："shizukubridge-lib"
      * port：配置的实际监听端口（整数）
      * android：PlatformUtil.isAndroid()（布尔）
@@ -271,7 +271,7 @@ ShizukuBridgeLib —— 当前代码功能总结
      * inFlightCommands：已派发等待客户端回传结果的命令数量
      * devMode：服务端内存作者模式状态（只读）
    - 示例响应：
-     {"ok":true,"data":{"version":"1.3.0","service":"shizukubridge-lib",
+     {"ok":true,"data":{"version":"1.3.1","service":"shizukubridge-lib",
      "port":47110,"android":false,"windows":false,
      "pendingCommands":0,"inFlightCommands":0,"devMode":false}}
    - 客户端 ShizukuBridge 每 10 秒调用一次该接口做健康检查，成功后
@@ -497,8 +497,10 @@ ShizukuBridgeLib —— 当前代码功能总结
      210000 次迭代派生 256 位哈希，使用 MessageDigest.isEqual 恒定时间比较；
      仅内存 AtomicBoolean 保存，不写配置/磁盘，SERVER_STARTING/STOPPING/STOPPED
      生命周期回调 force reset，Minecraft 重启或重开世界后自动失效；
-   - 仅服务端指令树注册 /sbl tts、/sbl notify、/sbl shell、/sbl dev *，
-     客户端指令树不注册这些指令，避免绕过服务端校验；服务端指令要求 OP 权限等级 2；
+   - 仅服务端指令树注册 /sbl tts、/sbl notify、/sbl shell、/sbl dev * 的执行器；
+     客户端指令树只放同名、无执行器的转发占位节点，使 Fabric 客户端解析以
+     dispatcherUnknownCommand 结束并将命令转发给服务端，真正执行与权限/
+     白名单/作者模式校验全部由服务端指令树完成；服务端指令要求 OP 权限等级 2；
    - 作者模式每次执行 Shell 前广播红色警告文案“警告 作者模式 正在执行高危命令 <command>”。
 6. 日志与隐私
    - 仅记录服务启动/停止、初始化信息、请求异常与 debug 级别路径/状态/
@@ -630,7 +632,7 @@ src/main/：
   * security/ShellCommandPolicy.java 普通模式严格白名单与结构化 ShellPlan 解析
   * command/BridgeCommandTree.java
                                  /shizukubridge (/sbl) 指令树；服务端额外注册
-                                 tts/notify/shell/dev（客户端树不注册）
+                                 tts/notify/shell/dev（客户端树仅放无执行器转发占位）
   * command/BridgeTestActions.java
                                  测试指令动作（含 TTS/通知/Shell/作者模式）与自测流程
   * command/ShizukuBridgeServerCommands.java
@@ -653,8 +655,9 @@ src/main/：
 --------------------------------------------------------------------
 已完成的构建与测试：
 - ./gradlew build 通过（BUILD SUCCESSFUL）；
-- 生成 build/libs/shizukubridge-lib-1.3.0.jar 与
-  build/libs/shizukubridge-lib-1.3.0-sources.jar（v1.3.0 新增 TTS/通知/严格白名单/作者模式）；
+- 生成 build/libs/shizukubridge-lib-1.3.1.jar 与
+  build/libs/shizukubridge-lib-1.3.1-sources.jar（v1.3.1 修复客户端指令树拦截
+  /sbl tts、/sbl notify、/sbl shell、/sbl dev 无法转发到服务端的问题）；
 - HTTPS 冒烟测试全部通过，覆盖：
   * Token 正确时 /api/hello 返回 200 与 data 字段；
   * Token 缺失/错误返回 401 unauthorized；

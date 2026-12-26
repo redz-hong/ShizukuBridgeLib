@@ -30,9 +30,16 @@ public final class BridgeCommandTree {
     }
 
     /**
-     * 仅注册客户端可用的安全基础指令；tts/notify/shell/dev 等涉及设备命令与作者模式的
-     * 指令只在服务端指令树中注册（单人游戏由集成服务端指令树提供），防止客户端指令树
-     * 绕过 Minecraft 服务端的白名单与作者模式校验。
+     * 注册客户端基础指令；tts/notify/shell/dev 等涉及设备命令与作者模式的指令只在
+     * 服务端指令树中真正注册执行器，客户端树只放无执行器的转发占位节点。
+     *
+     * <p>Fabric 客户端命令系统会在发送到服务端前先用客户端命令树解析指令。
+     * 如果客户端树只有根指令 /shizukubridge 与 /sbl、却没有这些子节点，输入
+     * /sbl tts ... 时客户端解析会在根指令末尾抛出 dispatcherUnknownArgument，
+     * 该异常不会被 Fabric 忽略，导致指令根本不会转发到服务端。占位节点只负责让
+     * 语法解析完整通过且没有本地 executor，Brigadier 随后抛出
+     * dispatcherUnknownCommand，Fabric 会忽略它并把原命令发送给 Minecraft 服务端，
+     * 由服务端指令树完成真正的权限、白名单与作者模式校验，因此不会绕过服务端。</p>
      */
     public static <S> void register(CommandDispatcher<S> dispatcher, SourceAdapter<S> adapter) {
         register(dispatcher, adapter, false);
@@ -251,6 +258,22 @@ public final class BridgeCommandTree {
                                     .executes(ctx -> BridgeTestActions.devLock(
                                             feedback(ctx.getSource(), adapter)
                                     ))));
+        } else {
+            // 客户端树转发占位节点：只提供与服务端匹配的语法结构且不挂任何 executes。
+            // 参数名复用服务端顶层参数名，使 Fabric 合并补全树时按名称合并且不会产生
+            // 多余的参数提示；执行时 Brigadier 因无 executor 抛出 dispatcherUnknownCommand，
+            // Fabric 会忽略并把命令原样转发给 Minecraft 服务端。
+            addGreedyForwardingPlaceholder(rootBuilder, "tts", "text");
+            addGreedyForwardingPlaceholder(rootBuilder, "notify", "title");
+            addGreedyForwardingPlaceholder(rootBuilder, "shell", "command");
+            rootBuilder.then(LiteralArgumentBuilder.<S>literal("dev")
+                    .then(LiteralArgumentBuilder.<S>literal("unlock")
+                            .then(RequiredArgumentBuilder.<S, String>argument(
+                                    "password",
+                                    StringArgumentType.string()
+                            )))
+                    .then(LiteralArgumentBuilder.<S>literal("status"))
+                    .then(LiteralArgumentBuilder.<S>literal("lock")));
         }
 
         LiteralCommandNode<S> root = dispatcher.register(rootBuilder);
@@ -259,6 +282,22 @@ public final class BridgeCommandTree {
                 LiteralArgumentBuilder.<S>literal(ROOT_ALIAS)
                         .requires(adapter::canUse)
                         .redirect(root)
+        );
+    }
+
+    private static <S> void addGreedyForwardingPlaceholder(
+            LiteralArgumentBuilder<S> rootBuilder,
+            String literalName,
+            String argumentName
+    ) {
+        // 故意不调用 .executes(...) / .redirect(...)：客户端仅解析不执行，
+        // 命令最终交回服务端指令树，由服务端完成 100% 权限与安全校验。
+        rootBuilder.then(
+                LiteralArgumentBuilder.<S>literal(literalName)
+                        .then(RequiredArgumentBuilder.<S, String>argument(
+                                argumentName,
+                                StringArgumentType.greedyString()
+                        ))
         );
     }
 
