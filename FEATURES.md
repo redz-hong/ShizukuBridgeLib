@@ -4,7 +4,7 @@ ShizukuBridgeLib —— 当前代码功能总结
 说明：本文件仅作为项目文档，位于项目根目录，不参与 Gradle 编译，
       也不会被打包进模组 JAR（打包内容来自 src/main 与依赖，以及
       jar 任务附加的 LICENSE 文件）。
-整理时间：2026-12-21
+整理时间：2026-12-26
 
 --------------------------------------------------------------------
 一、项目基础信息
@@ -15,7 +15,7 @@ ShizukuBridgeLib —— 当前代码功能总结
 - 模组 ID：shizukubridge_lib
 - 包名：com.hongzhong.shizukubridge.lib
 - Maven group：com.hongzhong.shizukubridge.lib
-- 版本：mod_version 1.2.3
+- 版本：mod_version 1.3.0
 - 产物名：archives_base_name = shizukubridge-lib
 - Minecraft / Fabric / Java：
   * Minecraft 1.21.1
@@ -42,8 +42,8 @@ ShizukuBridgeLib —— 当前代码功能总结
     LICENSE_shizukubridge-lib。
 - 构建命令：./gradlew build
 - 产物：
-  * build/libs/shizukubridge-lib-1.2.3.jar（Remapped 构建产物）
-  * build/libs/shizukubridge-lib-1.2.3-sources.jar（源码包）
+  * build/libs/shizukubridge-lib-1.3.0.jar（Remapped 构建产物）
+  * build/libs/shizukubridge-lib-1.3.0-sources.jar（源码包）
 - 入口：com.hongzhong.shizukubridge.lib.ShizukuBridgeLib
   （实现 net.fabricmc.api.ModInitializer，声明于 fabric.mod.json 的
   entrypoints.main）；客户端入口
@@ -51,7 +51,7 @@ ShizukuBridgeLib —— 当前代码功能总结
   （实现 ClientModInitializer，声明于 entrypoints.client）
 - 公开静态成员：
   * MOD_ID = "shizukubridge_lib"
-  * VERSION = "1.2.3"
+  * VERSION = "1.3.0"
   * LOGGER（SLF4J Logger）
   * getBridge()：获取当前 ISystemBridge 实例
   * getHttpsServer()：获取 LocalHttpsBridgeServer 实例，未启动时为 null
@@ -93,11 +93,14 @@ ShizukuBridgeLib —— 当前代码功能总结
       （文件读写；HTTP 震动与提示音改为写入命令队列）
     → 统一 JSON 响应。
   命令队列链路（ShizukuBridgeLib → ShizukuBridge）：
-    /sbl vibrate、/sbl sound、/api/vibrate、/api/playSystemSound
+    /sbl vibrate、/sbl sound、/sbl tts、/sbl notify、/sbl shell、
+    /api/vibrate、/api/playSystemSound、/api/tts、/api/notify、/api/shell
+      → 服务端前置校验（Shell 普通模式严格白名单；作者模式跳过白名单并全服广播红色警告）
       → ClientCommandQueue.enqueue(...)（纯内存有界队列，不落盘）
-      → ShizukuBridge 客户端每轮 /api/hello 成功后 POST /api/commands/poll
-      → Android 客户端 CapabilityExecutor 本机执行震动/提示音
-      → 客户端日志记录 /api/commands/<action> 并 POST /api/commands/result
+      → ShizukuBridge 客户端每轮 POST /api/commands/poll（响应含 taskType/action 与 devMode）
+      → Android 客户端按任务类型执行（TTS/通知/震动/提示音/Shell 哑终端）
+      → 结构化结果（含 stdout/stderr/exitCode）POST /api/commands/result
+      → 服务端把 Shell 结果（状态、exitCode、stdout/stderr）打印到 Minecraft 聊天栏
 - 服务端启停由 mod 生命周期控制：正常运行的服务器不会空闲自动退出，
   只在调用 /api/shutdown、JVM 关闭或启动失败清理时停止。
 
@@ -219,9 +222,9 @@ ShizukuBridgeLib —— 当前代码功能总结
      - 仅 /api/hello 在请求体为空白时视为空对象 {}；
      - 其他情况使用 JsonUtil.parseObject 解析，要求顶层为 JSON 对象；
      - 解析失败或顶层非对象返回 400 invalid_json；
-  6. 路由分发：匹配 8 个已知接口（hello/readFile/writeFile/
-     playSystemSound/vibrate/commands/poll/commands/result/shutdown），
-     未匹配返回 404 not_found；
+  6. 路由分发：匹配 11 个已知接口（hello/readFile/writeFile/
+     playSystemSound/vibrate/tts/notify/shell/commands/poll/
+     commands/result/shutdown），未匹配返回 404 not_found；
   7. 响应输出：UTF-8 JSON 字节，设置
      Content-Type: application/json; charset=utf-8 与
      Cache-Control: no-store，调用 sendResponseHeaders(status, length)；
@@ -235,18 +238,21 @@ ShizukuBridgeLib —— 当前代码功能总结
   * 失败：{"ok":false,"error":"..."}
 - 通用状态码：
   * 400：invalid_json / missing_path / missing_data / invalid_data /
-    missing_sound_id / invalid_milliseconds / invalid_max / missing_id /
-    invalid_ok / invalid_status / invalid_duration / invalid_detail
+    missing_sound_id / invalid_milliseconds / empty_text / text_too_long /
+    missing_text / invalid_notify / empty_command / command_too_long /
+    invalid_stdout / invalid_stderr / invalid_exit_code / invalid_max /
+    missing_id / invalid_ok / invalid_status / invalid_duration / invalid_detail
   * 401：unauthorized
   * 404：not_found / unknown_command
   * 405：method_not_allowed
   * 413：payload_too_large
   * 500：internal_error
   * 503：command_queue_full
-- 当前未实现：限流、能力开关白名单、Shell 命令执行、TTS、Android
-  通知/剪贴板接口；服务端提供状态、文件读写、命令队列与关停接口。
-  提示音/震动 HTTP 接口与游戏内测试指令只负责入队，实际设备动作由
-  ShizukuBridge Android 客户端轮询后执行并回传结果。
+- 已实现 TTS、自定义通知与受控 Shell 任务：所有 Shell 白名单/作者模式
+  安全判定均在服务端完成，客户端仅作为哑终端执行；不通过白名单的命令
+  直接拒绝且绝不入队。仍未实现限流与剪贴板 HTTP 接口。
+  提示音/震动/TTS/通知/Shell HTTP 接口与游戏内指令只负责校验并入队，
+  实际设备动作由 ShizukuBridge Android 客户端轮询后执行并回传结果。
 
 --------------------------------------------------------------------
 六、HTTPS API 接口明细
@@ -256,17 +262,18 @@ ShizukuBridgeLib —— 当前代码功能总结
 1. POST /api/hello
    - 请求体可空或 {}（非空时必须是 JSON 对象）；
    - 返回 data：
-     * version：ShizukuBridgeLib.getVersion()（当前为 "1.2.3"）
+     * version：ShizukuBridgeLib.getVersion()（当前为 "1.3.0"）
      * service："shizukubridge-lib"
      * port：配置的实际监听端口（整数）
      * android：PlatformUtil.isAndroid()（布尔）
      * windows：PlatformUtil.isWindows()（布尔）
      * pendingCommands：当前待客户端拉取的命令数量
      * inFlightCommands：已派发等待客户端回传结果的命令数量
+     * devMode：服务端内存作者模式状态（只读）
    - 示例响应：
-     {"ok":true,"data":{"version":"1.2.3","service":"shizukubridge-lib",
+     {"ok":true,"data":{"version":"1.3.0","service":"shizukubridge-lib",
      "port":47110,"android":false,"windows":false,
-     "pendingCommands":0,"inFlightCommands":0}}
+     "pendingCommands":0,"inFlightCommands":0,"devMode":false}}
    - 客户端 ShizukuBridge 每 10 秒调用一次该接口做健康检查，成功后
      继续调用 /api/commands/poll 拉取待执行命令。
 
@@ -310,26 +317,56 @@ ShizukuBridgeLib —— 当前代码功能总结
    - 不再在服务端 JVM 直接震动，由 ShizukuBridge 客户端轮询后通过
      CapabilityExecutor / VibrationEffect 在本机执行并回传结果。
 
-6. POST /api/commands/poll
+6. POST /api/tts
+   - 参数 text 必填非空且上限 500 字符（否则 empty_text / text_too_long）；
+   - 可选 rate/pitch（0.1~4.0，默认 1.0）、volume（0~1，默认 1.0）；
+   - 不经过 Shell 白名单；入队 action=tts，客户端调用 Android TextToSpeech。
+
+7. POST /api/notify
+   - 参数 text（正文）必填；title 缺省 ShizukuBridge；可选 channel、
+     priority（low/default/high，默认 default）、sound（default/notification/
+     alarm/ringtone/none 或 content:// / android.resource:// URI）；
+   - 不经过 Shell 白名单；入队 action=notify，客户端调用 NotificationManager
+     并按 priority 映射 IMPORTANCE_LOW/DEFAULT/HIGH，按 sound 设置通道提示音。
+
+8. POST /api/shell
+   - 参数 command 必填非空且上限 4096 字符；
+   - devMode=false：由 ShellCommandPolicy 在服务端严格校验，仅允许只读/低危
+     白名单（dumpsys -l 与选定只读服务、settings get、getprop、pm list
+     packages、screencap -p 等）；拒绝 Shell 元字符、选项注入与非白名单命令，
+     返回 403 对应错误标识且绝不入队；通过后 payload 仅含结构化
+     binary/fixedArgs/userArgs（devMode=false）；
+   - devMode=true：跳过白名单，先向所有在线玩家广播红色警告
+     “警告 作者模式 正在执行高危命令 <command>”，再入队原始 command
+     （payload.devMode=true）；
+   - 返回 data：queued=true、commandId、devMode。
+
+9. POST /api/commands/poll
    - 请求参数可省略；可选 max（整数 1~16），缺失默认 16，
      非法返回 400 invalid_max；
-   - 调用 commandQueue.poll(max) 取出待执行命令并进入 15 秒租约；
-   - 返回 data.commands：数组，每项包含 id、action
-     （vibrate / playSystemSound）、payload、createdAtMillis；
+   - 调用 commandQueue.poll(max, devMode) 取出待执行命令并进入 15 秒租约；
+     当 devMode 已关闭时会丢弃队列中残留的作者模式 Shell 命令而不下发；
+   - 返回 data.commands：数组，每项包含 id、action、taskType
+     （vibrate / playSystemSound / tts / notify / shell）、payload、
+     createdAtMillis；顶层返回 data.devMode；
    - 无待执行命令时返回空数组；命令 TTL 60 秒，租约到期未收到结果
      会自动回到待执行队列。
 
-7. POST /api/commands/result
+10. POST /api/commands/result
    - 请求参数：id（非空 string）、ok（boolean）、可选 status
      （100~599，默认 ok?200:500）、可选 durationMs（>=0）、
-     可选 detail（string）；
+     可选 detail（string）、可选 stdout/stderr（string，上限 8192 字符）、
+     可选 exitCode（整数 -1~65535）；
    - 校验失败分别返回 400 missing_id / invalid_ok / invalid_status /
-     invalid_duration / invalid_detail；
-   - 调用 commandQueue.complete(...) 记录执行结果；相同 id 重复回传
+     invalid_duration / invalid_detail / invalid_stdout / invalid_stderr /
+     invalid_exit_code；
+   - 调用 commandQueue.complete(...) 记录结构化结果；相同 id 重复回传
      幂等返回已记录结果；未知 id 返回 404 unknown_command；
+   - 若 action=shell，将状态、exitCode、stdout、stderr 打印/广播到
+     Minecraft 聊天栏（使用格式：默认红色标题行 + 灰色 stdout + 黄色 stderr）；
    - 返回 data：recorded=true、id、action、ok、status。
 
-8. POST /api/shutdown
+11. POST /api/shutdown
    - 不要求业务参数（请求体仍需合法 JSON 对象，可传 {}）；
    - 立即返回 data.bye：true；
    - 同时启动名为 shizukubridge-https-shutdown 的 daemon 线程，
@@ -439,13 +476,35 @@ ShizukuBridgeLib —— 当前代码功能总结
    - /api/writeFile 校验 data 存在且为合法 Base64；
    - /api/playSystemSound 校验 soundId 为非空字符串；
    - /api/vibrate 校验 milliseconds 为 0~60000 的整数毫秒；
+   - /api/tts 校验 text 非空且 ≤500 字符，rate/pitch 0.1~4.0，volume 0~1；
+   - /api/notify 校验 text 存在、priority 为 low/default/high，文本/标题/声音截断；
+   - /api/shell 普通模式必须先通过 ShellCommandPolicy 严格白名单，否则 403 且不入队；
+     作者模式必须先广播全服红色警告再入队；
    - /api/commands/poll 校验 max 为 1~16 的整数；
-   - /api/commands/result 校验 id/ok/status/durationMs/detail 类型与范围。
-5. 日志与隐私
+   - /api/commands/result 校验 id/ok/status/durationMs/detail/stdout/stderr/exitCode 类型与范围。
+
+5. Shell 安全模型（服务端 100% 校验 + 客户端哑终端）
+   - 普通模式命令必须以严格字符白名单匹配（拒绝 ; | & > < $ ` 引号 通配符 换行等），
+     并按固定白名单解析为 ShellPlan(binary, fixedArgs, userArgs)；
+     dumpsys 仅允许 -l 或选定只读服务；settings 仅 get；getprop 限单属性；
+     pm 仅 list packages（可选 -3/-s/-f 与单包过滤）；screencap 仅 -p（可选安全路径）；
+     所有用户参数拒绝以 - 开头，防止选项注入；
+   - 客户端不包含任何白名单/黑名单安全判断：普通模式绝不使用 sh -c，只用
+     ProcessBuilder 字符串数组；二进制名经固定表（dumpsys/settings/getprop/pm/screencap）
+     强制映射为 /system/bin/<name> 绝对路径，防 PATH/符号链接/重命名劫持；
+     固定选项与用户参数间自动插入 -- 结束选项解析；
+   - devMode 由 DevModeManager 管理：硬编码随机 16 字节盐 + PBKDF2-HMAC-SHA256
+     210000 次迭代派生 256 位哈希，使用 MessageDigest.isEqual 恒定时间比较；
+     仅内存 AtomicBoolean 保存，不写配置/磁盘，SERVER_STARTING/STOPPING/STOPPED
+     生命周期回调 force reset，Minecraft 重启或重开世界后自动失效；
+   - 仅服务端指令树注册 /sbl tts、/sbl notify、/sbl shell、/sbl dev *，
+     客户端指令树不注册这些指令，避免绕过服务端校验；服务端指令要求 OP 权限等级 2；
+   - 作者模式每次执行 Shell 前广播红色警告文案“警告 作者模式 正在执行高危命令 <command>”。
+6. 日志与隐私
    - 仅记录服务启动/停止、初始化信息、请求异常与 debug 级别路径/状态/
      耗时；不记录请求体、响应体或 Token；
    - 没有额外请求日志文件或内存环形日志。
-6. 安全注意
+7. 安全注意
    - readFile / writeFile 未做目录沙箱限制，可读写当前 Minecraft JVM
      进程有权限访问的任意路径；请妥善保管 Token，不要暴露给不可信应用；
    - 本库未实现限流与能力开关，所有获得 Token 且能访问本机回环端口的
@@ -557,8 +616,8 @@ src/main/：
   * server/TokenFile.java        .sbltoken 特殊格式文件原子读写与权限限制
   * server/LocalHttpsBridgeServer.java
                                  HttpsServer 实现：TLS、2 线程池、请求读取、
-                                 Token 常量时间校验、路由、命令队列接口与
-                                 统一 JSON 响应、清理与关停
+                                 Token 常量时间校验、路由（含 tts/notify/shell）、
+                                 命令队列接口、统一 JSON 响应、清理与关停
   * server/ClientCommandQueue.java
                                  服务端到 Android 客户端的内存命令队列：
                                  入队、轮询派发、15 秒租约重排、60 秒 TTL、
@@ -566,14 +625,16 @@ src/main/：
   * server/LocalBridgeHttpClient.java
                                  测试指令用本地 HTTPS 客户端：校验证书、
                                  复用 Token、返回状态码与响应体
+  * security/DevModeManager.java 作者模式：硬编码盐 + PBKDF2-HMAC-SHA256 210000 次迭代、
+                                 恒定时间比较、仅内存状态与重启复位
+  * security/ShellCommandPolicy.java 普通模式严格白名单与结构化 ShellPlan 解析
   * command/BridgeCommandTree.java
-                                 客户端/服务端共用的 /shizukubridge (/sbl)
-                                 指令树（status/version/hello/request/read/
-                                 write/sound/vibrate/start/stop/restart/selftest）
+                                 /shizukubridge (/sbl) 指令树；服务端额外注册
+                                 tts/notify/shell/dev（客户端树不注册）
   * command/BridgeTestActions.java
-                                 测试指令动作与完整自测流程
+                                 测试指令动作（含 TTS/通知/Shell/作者模式）与自测流程
   * command/ShizukuBridgeServerCommands.java
-                                 服务端指令注册（OP 权限等级 2）
+                                 服务端指令注册（OP 权限等级 2，includeServerOperations=true）
   * client/ShizukuBridgeClient.java
                                  客户端入口：注册声音播放器与客户端指令
   * client/ClientSoundPlayer.java
@@ -592,8 +653,8 @@ src/main/：
 --------------------------------------------------------------------
 已完成的构建与测试：
 - ./gradlew build 通过（BUILD SUCCESSFUL）；
-- 生成 build/libs/shizukubridge-lib-1.2.3.jar 与
-  build/libs/shizukubridge-lib-1.2.3-sources.jar；
+- 生成 build/libs/shizukubridge-lib-1.3.0.jar 与
+  build/libs/shizukubridge-lib-1.3.0-sources.jar（v1.3.0 新增 TTS/通知/严格白名单/作者模式）；
 - HTTPS 冒烟测试全部通过，覆盖：
   * Token 正确时 /api/hello 返回 200 与 data 字段；
   * Token 缺失/错误返回 401 unauthorized；
@@ -655,6 +716,12 @@ src/main/：
   * start / stop / restart：启动、停止或重启本地 HTTPS 服务；
   * token / token status / token set <token> / token clear：查看 Token
     哈希文件状态、以慢哈希写入 Token、删除 Token 文件；
+  * tts <text> / tts options <rate> <pitch> <volume> <text>：TTS 任务入队；
+  * notify <title> <content> / notify options <priority> <sound> <title> <content>：
+    自定义通知入队（priority low/default/high，sound 支持内置提示音名或 URI）；
+  * shell <command>：普通模式仅白名单命令可入队，作者模式跳过白名单并广播红色警告；
+  * dev unlock <password>：PBKDF2-SHA256 210000 次迭代校验作者密码并仅内存开启 devMode；
+  * dev status / dev lock：查看或立即锁定 devMode；
   * selftest [token]：完整自测（Token、服务、文件往返、HTTPS 鉴权/参数错误、
     writeFile/readFile/vibrate/playSystemSound 入队接口与命令队列接口）；仅存
     哈希时可临时传 Token 参数完成需要鉴权的接口测试。

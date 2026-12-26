@@ -2,6 +2,8 @@ package com.hongzhong.shizukubridge.lib.server;
 
 import com.hongzhong.shizukubridge.lib.ShizukuBridgeLib;
 import com.hongzhong.shizukubridge.lib.api.ISystemBridge;
+import com.hongzhong.shizukubridge.lib.security.DevModeManager;
+import com.hongzhong.shizukubridge.lib.security.ShellCommandPolicy;
 import com.hongzhong.shizukubridge.lib.util.JsonUtil;
 import com.hongzhong.shizukubridge.lib.util.PlatformUtil;
 import com.sun.net.httpserver.Headers;
@@ -256,6 +258,9 @@ public final class LocalHttpsBridgeServer {
             case "/api/writeFile" -> handleWriteFile(json);
             case "/api/playSystemSound" -> handlePlaySystemSound(json);
             case "/api/vibrate" -> handleVibrate(json);
+            case "/api/tts" -> handleTts(json);
+            case "/api/notify" -> handleNotify(json);
+            case "/api/shell" -> handleShell(json);
             case "/api/commands/poll" -> handleCommandPoll(json);
             case "/api/commands/result" -> handleCommandResult(json);
             case "/api/shutdown" -> handleShutdown();
@@ -272,6 +277,7 @@ public final class LocalHttpsBridgeServer {
         data.put("windows", PlatformUtil.isWindows());
         data.put("pendingCommands", commandQueue.pendingCount());
         data.put("inFlightCommands", commandQueue.inFlightCount());
+        data.put("devMode", DevModeManager.isEnabled());
         return data;
     }
 
@@ -357,14 +363,20 @@ public final class LocalHttpsBridgeServer {
             }
             maxCommands = requested.intValue();
         }
+        // 作者模式状态完全由服务端决定，并随轮询响应下发给客户端；
+        // 客户端只是“哑终端”，不做任何白名单/权限判断，只按服务端下发字段执行。
+        boolean devMode = DevModeManager.isEnabled();
         List<Map<String, Object>> commands = new ArrayList<>();
-        for (ClientCommandQueue.Command command : commandQueue.poll(maxCommands)) {
-            commands.add(command.toMap());
-            LOGGER.info("Dispatched client command id={} action={}",
-                    command.id(), command.action());
+        for (ClientCommandQueue.Command command : commandQueue.poll(maxCommands, devMode)) {
+            Map<String, Object> commandMap = command.toMap();
+            // 每条命令同时带有 taskType/action 与 payload，便于客户端按任务类型分发。
+            commands.add(commandMap);
+            LOGGER.info("Dispatched client command id={} taskType={} devMode={}",
+                    command.id(), command.action(), devMode);
         }
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("commands", commands);
+        data.put("devMode", devMode);
         return new Response(200, success(data));
     }
 
@@ -397,21 +409,163 @@ public final class LocalHttpsBridgeServer {
         if (json.containsKey("detail") && detail == null) {
             return new Response(400, error("invalid_detail"));
         }
+        String stdout = null;
+        if (json.containsKey("stdout")) {
+            stdout = JsonUtil.getString(json, "stdout");
+            if (stdout == null) {
+                return new Response(400, error("invalid_stdout"));
+            }
+        }
+        String stderr = null;
+        if (json.containsKey("stderr")) {
+            stderr = JsonUtil.getString(json, "stderr");
+            if (stderr == null) {
+                return new Response(400, error("invalid_stderr"));
+            }
+        }
+        Integer exitCode = null;
+        if (json.containsKey("exitCode") && json.get("exitCode") != null) {
+            Long rawExit = JsonUtil.getLong(json, "exitCode");
+            if (rawExit == null || rawExit < -1L || rawExit > 65_535L) {
+                return new Response(400, error("invalid_exit_code"));
+            }
+            exitCode = rawExit.intValue();
+        }
         ClientCommandQueue.CommandResult result = commandQueue.complete(
-                id.trim(), ok, status, detail, durationMs
+                id.trim(), ok, status, detail, durationMs, stdout, stderr, exitCode
         );
         if (result == null) {
             return new Response(404, error("unknown_command"));
         }
-        LOGGER.info("Client command result id={} action={} ok={} status={} duration={}ms detail={}",
+        LOGGER.info(
+                "Client command result id={} action={} ok={} status={} exitCode={} duration={}ms detail={}",
                 result.id(), result.action(), result.ok(), result.status(),
-                result.durationMs(), result.detail());
+                result.exitCode(), result.durationMs(), result.detail()
+        );
+        if (ClientCommandQueue.ACTION_SHELL.equals(result.action())) {
+            // 把结构化执行结果（stdout/stderr/exitCode）打印到 Minecraft 聊天栏。
+            ShizukuBridgeLib.broadcastShellResult(result);
+        }
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("recorded", true);
         data.put("id", result.id());
         data.put("action", result.action());
         data.put("ok", result.ok());
         data.put("status", result.status());
+        return new Response(200, success(data));
+    }
+
+    /**
+     * POST /api/tts：下发 TTS 文本转语音任务（基础互动能力，不经过 Shell 白名单）。
+     */
+    private Response handleTts(Map<String, Object> json) {
+        String text = JsonUtil.getString(json, "text");
+        if (text == null || text.isBlank()) {
+            return new Response(400, error("empty_text"));
+        }
+        if (text.length() > ClientCommandQueue.MAX_TTS_TEXT_CHARS) {
+            return new Response(400, error("text_too_long"));
+        }
+        Double rate = JsonUtil.getDouble(json, "rate");
+        Double pitch = JsonUtil.getDouble(json, "pitch");
+        Double volume = JsonUtil.getDouble(json, "volume");
+        double safeRate = rate == null ? 1.0 : rate;
+        double safePitch = pitch == null ? 1.0 : pitch;
+        double safeVolume = volume == null ? 1.0 : volume;
+        ClientCommandQueue.Command command;
+        try {
+            command = commandQueue.enqueueTts(text, safeRate, safePitch, safeVolume);
+        } catch (IllegalArgumentException e) {
+            return new Response(400, error(e.getMessage() == null ? "invalid_tts" : e.getMessage()));
+        }
+        if (command == null) {
+            return new Response(503, error("command_queue_full"));
+        }
+        LOGGER.info("Queued client command id={} taskType={} textChars={} rate={} pitch={} volume={}",
+                command.id(), command.action(), text.length(), safeRate, safePitch, safeVolume);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("queued", true);
+        data.put("commandId", command.id());
+        return new Response(200, success(data));
+    }
+
+    /**
+     * POST /api/notify：下发自定义系统通知任务（基础互动能力，不经过 Shell 白名单）。
+     */
+    private Response handleNotify(Map<String, Object> json) {
+        String title = JsonUtil.getString(json, "title");
+        String text = JsonUtil.getString(json, "text");
+        if (text == null) {
+            return new Response(400, error("missing_text"));
+        }
+        String channel = JsonUtil.getString(json, "channel");
+        String priority = JsonUtil.getString(json, "priority");
+        String sound = JsonUtil.getString(json, "sound");
+        ClientCommandQueue.Command command;
+        try {
+            command = commandQueue.enqueueNotify(title, text, channel, priority, sound);
+        } catch (IllegalArgumentException e) {
+            return new Response(400, error(e.getMessage() == null ? "invalid_notify" : e.getMessage()));
+        }
+        if (command == null) {
+            return new Response(503, error("command_queue_full"));
+        }
+        LOGGER.info("Queued client command id={} taskType={}",
+                command.id(), command.action());
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("queued", true);
+        data.put("commandId", command.id());
+        return new Response(200, success(data));
+    }
+
+    /**
+     * POST /api/shell：服务端完成 100% 安全校验后再入队的 Shell 任务。
+     *
+     * <p>普通模式（devMode=false）严格按白名单校验，拒绝所有越界命令，绝不入队；
+     * 通过后仅下发结构化 binary/fixedArgs/userArgs，客户端机械映射绝对路径并插入
+     * {@code --}。作者模式（devMode=true）跳过白名单，但入队前必须向所有在线玩家
+     * 广播红色警告，且客户端只有在服务端显式标记 devMode=true 时才使用
+     * {@code /system/bin/sh -c}。</p>
+     */
+    private Response handleShell(Map<String, Object> json) {
+        String command = JsonUtil.getString(json, "command");
+        if (command == null || command.isBlank()) {
+            return new Response(400, error("empty_command"));
+        }
+        String trimmed = command.trim();
+        if (trimmed.length() > ClientCommandQueue.MAX_SHELL_COMMAND_CHARS) {
+            return new Response(400, error("command_too_long"));
+        }
+        boolean devMode = DevModeManager.isEnabled();
+        ClientCommandQueue.Command queued;
+        if (devMode) {
+            // 作者模式：向所有在线玩家广播红色警告（含精确命令），再入队。
+            ShizukuBridgeLib.broadcastRedWarning(
+                    "警告 作者模式 正在执行高危命令 " + trimmed
+            );
+            queued = commandQueue.enqueueShell(trimmed, null, true);
+        } else {
+            ShellCommandPolicy.Evaluation evaluation =
+                    ShellCommandPolicy.evaluateNormal(trimmed);
+            if (!evaluation.allowed()) {
+                LOGGER.warn("Rejected non-whitelisted shell command: reason={}", evaluation.error());
+                return new Response(403, error(evaluation.error()));
+            }
+            ShellCommandPolicy.ShellPlan plan = evaluation.plan();
+            ClientCommandQueue.ShellPlanPayload payload = new ClientCommandQueue.ShellPlanPayload(
+                    plan.binary(), plan.fixedArgs(), plan.userArgs()
+            );
+            queued = commandQueue.enqueueShell(trimmed, payload, false);
+        }
+        if (queued == null) {
+            return new Response(503, error("command_queue_full"));
+        }
+        LOGGER.info("Queued client command id={} taskType={} devMode={}",
+                queued.id(), queued.action(), devMode);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("queued", true);
+        data.put("commandId", queued.id());
+        data.put("devMode", devMode);
         return new Response(200, success(data));
     }
 

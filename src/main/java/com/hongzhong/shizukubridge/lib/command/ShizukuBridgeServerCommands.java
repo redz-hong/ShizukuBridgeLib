@@ -37,6 +37,7 @@ public final class ShizukuBridgeServerCommands {
     public static void register(
             com.mojang.brigadier.CommandDispatcher<ServerCommandSource> dispatcher
     ) {
-        BridgeCommandTree.register(dispatcher, ADAPTER);
+        // 服务端指令树额外注册 tts/notify/shell/dev；安全校验全部在 Minecraft 服务端完成。
+        BridgeCommandTree.register(dispatcher, ADAPTER, true);
     }
 }

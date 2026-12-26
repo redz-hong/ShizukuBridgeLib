@@ -2,6 +2,8 @@ package com.hongzhong.shizukubridge.lib.command;
 
 import com.hongzhong.shizukubridge.lib.ShizukuBridgeLib;
 import com.hongzhong.shizukubridge.lib.api.ISystemBridge;
+import com.hongzhong.shizukubridge.lib.security.DevModeManager;
+import com.hongzhong.shizukubridge.lib.security.ShellCommandPolicy;
 import com.hongzhong.shizukubridge.lib.server.BridgeServerConfig;
 import com.hongzhong.shizukubridge.lib.server.ClientCommandQueue;
 import com.hongzhong.shizukubridge.lib.server.LocalBridgeHttpClient;
@@ -202,6 +204,160 @@ public final class BridgeTestActions {
         }
         feedback.success("vibrate queued for ShizukuBridge client: id="
                 + command.id() + ", milliseconds=" + milliseconds);
+        return 1;
+    }
+
+    /**
+     * /sbl tts <text> 或 /sbl tts options <rate> <pitch> <volume> <text>
+     * 下发 TTS 任务；基础互动能力，不受 Shell 白名单限制，长度与参数范围在服务端校验。
+     */
+    public static int tts(
+            Feedback feedback,
+            String text,
+            double rate,
+            double pitch,
+            double volume
+    ) {
+        if (text == null || text.isBlank()) {
+            feedback.error("tts text must not be blank");
+            return 0;
+        }
+        if (text.length() > ClientCommandQueue.MAX_TTS_TEXT_CHARS) {
+            feedback.error("tts text too long (max " + ClientCommandQueue.MAX_TTS_TEXT_CHARS + " chars)");
+            return 0;
+        }
+        ClientCommandQueue queue = activeCommandQueue(feedback);
+        if (queue == null) {
+            return 0;
+        }
+        try {
+            ClientCommandQueue.Command command = queue.enqueueTts(text, rate, pitch, volume);
+            if (command == null) {
+                feedback.error("Command queue is full; wait for the Android client to poll");
+                return 0;
+            }
+            feedback.success("tts queued for ShizukuBridge client: id=" + command.id());
+            return 1;
+        } catch (IllegalArgumentException e) {
+            feedback.error("Invalid tts arguments: " + e.getMessage());
+            return 0;
+        }
+    }
+
+    /**
+     * /sbl notify <title> <content> 或
+     * /sbl notify options <priority> <sound> <title> <content>
+     * 下发自定义通知任务；基础互动能力，不受 Shell 白名单限制。
+     */
+    public static int notify(
+            Feedback feedback,
+            String title,
+            String content,
+            String priority,
+            String sound
+    ) {
+        ClientCommandQueue queue = activeCommandQueue(feedback);
+        if (queue == null) {
+            return 0;
+        }
+        try {
+            ClientCommandQueue.Command command = queue.enqueueNotify(
+                    title, content, "bridge", priority, sound
+            );
+            if (command == null) {
+                feedback.error("Command queue is full; wait for the Android client to poll");
+                return 0;
+            }
+            feedback.success("notify queued for ShizukuBridge client: id=" + command.id()
+                    + ", priority=" + (priority == null || priority.isBlank() ? "default" : priority));
+            return 1;
+        } catch (IllegalArgumentException e) {
+            feedback.error("Invalid notify arguments: " + e.getMessage());
+            return 0;
+        }
+    }
+
+    /**
+     * /sbl shell <command>
+     *
+     * <p><b>服务端 100% 前置校验：</b>普通模式下只允许严格白名单内的只读/低危命令，
+     * 任何越界命令（含管道、重定向、命令替换、非白名单二进制等）直接拒绝且绝不入队。
+     * 只有作者模式（devMode=true）才跳过白名单，并在入队前向全服玩家广播红色警告。</p>
+     */
+    public static int shell(Feedback feedback, String rawCommand) {
+        if (rawCommand == null || rawCommand.isBlank()) {
+            feedback.error("shell command must not be blank");
+            return 0;
+        }
+        String command = rawCommand.trim();
+        if (command.length() > ClientCommandQueue.MAX_SHELL_COMMAND_CHARS) {
+            feedback.error("shell command too long (max "
+                    + ClientCommandQueue.MAX_SHELL_COMMAND_CHARS + " chars)");
+            return 0;
+        }
+        ClientCommandQueue queue = activeCommandQueue(feedback);
+        if (queue == null) {
+            return 0;
+        }
+        boolean devMode = DevModeManager.isEnabled();
+        try {
+            if (devMode) {
+                // 作者模式：跳过白名单，但每次执行前向所有在线玩家广播红色警告（含原始命令）。
+                ShizukuBridgeLib.broadcastRedWarning("警告 作者模式 正在执行高危命令 " + command);
+                ClientCommandQueue.Command queued = queue.enqueueShell(command, null, true);
+                if (queued == null) {
+                    feedback.error("Command queue is full; wait for the Android client to poll");
+                    return 0;
+                }
+                feedback.success("shell (devMode) queued: id=" + queued.id());
+                return 1;
+            }
+            ShellCommandPolicy.Evaluation evaluation = ShellCommandPolicy.evaluateNormal(command);
+            if (!evaluation.allowed()) {
+                feedback.error("shell command rejected by server whitelist: " + evaluation.error());
+                return 0;
+            }
+            ShellCommandPolicy.ShellPlan plan = evaluation.plan();
+            ClientCommandQueue.ShellPlanPayload payload = new ClientCommandQueue.ShellPlanPayload(
+                    plan.binary(), plan.fixedArgs(), plan.userArgs()
+            );
+            ClientCommandQueue.Command queued = queue.enqueueShell(command, payload, false);
+            if (queued == null) {
+                feedback.error("Command queue is full; wait for the Android client to poll");
+                return 0;
+            }
+            feedback.success("shell queued: id=" + queued.id() + ", command=" + command);
+            return 1;
+        } catch (IllegalArgumentException e) {
+            feedback.error("Invalid shell command: " + e.getMessage());
+            return 0;
+        }
+    }
+
+    /**
+     * /sbl dev unlock <password>
+     * 使用硬编码随机盐 + PBKDF2-SHA256 210000 次迭代哈希做恒定时间校验，
+     * 成功后仅设置进程内 devMode=true，绝不写入磁盘；MC 重启后自动失效。
+     */
+    public static int devUnlock(Feedback feedback, String password) {
+        boolean unlocked = DevModeManager.unlock(password);
+        if (unlocked) {
+            feedback.success("Author devMode unlocked (in-memory only; resets on server restart)");
+            return 1;
+        }
+        feedback.error("Invalid author password");
+        return 0;
+    }
+
+    public static int devStatus(Feedback feedback) {
+        boolean enabled = DevModeManager.isEnabled();
+        feedback.info("devMode=" + enabled + " (in-memory only; resets on Minecraft restart)");
+        return enabled ? 1 : 0;
+    }
+
+    public static int devLock(Feedback feedback) {
+        boolean wasEnabled = DevModeManager.lock();
+        feedback.success("devMode locked (wasEnabled=" + wasEnabled + ")");
         return 1;
     }
 

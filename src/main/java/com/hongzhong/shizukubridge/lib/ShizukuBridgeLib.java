@@ -4,15 +4,24 @@ import com.hongzhong.shizukubridge.lib.api.ISystemBridge;
 import com.hongzhong.shizukubridge.lib.command.ShizukuBridgeServerCommands;
 import com.hongzhong.shizukubridge.lib.impl.AndroidSystemBridge;
 import com.hongzhong.shizukubridge.lib.impl.PcSystemBridge;
+import com.hongzhong.shizukubridge.lib.security.DevModeManager;
 import com.hongzhong.shizukubridge.lib.server.BridgeServerConfig;
+import com.hongzhong.shizukubridge.lib.server.ClientCommandQueue;
 import com.hongzhong.shizukubridge.lib.server.LocalHttpsBridgeServer;
 import com.hongzhong.shizukubridge.lib.util.PlatformUtil;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.text.MutableText;
+import net.minecraft.text.Text;
+import net.minecraft.util.Formatting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -26,7 +35,7 @@ public final class ShizukuBridgeLib implements ModInitializer {
     public static final String MOD_ID = "shizukubridge_lib";
 
     /** 兜底版本号；运行时优先读取 fabric.mod.json 展开后的模组版本。 */
-    public static final String VERSION = "1.2.3";
+    public static final String VERSION = "1.3.0";
 
     /** 库日志记录器。 */
     public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
@@ -35,6 +44,8 @@ public final class ShizukuBridgeLib implements ModInitializer {
 
     private static volatile ISystemBridge bridge;
     private static volatile LocalHttpsBridgeServer httpsServer;
+    /** 当前 Minecraft 服务端实例（仅由服务端线程写入），用于向全服玩家广播聊天信息。 */
+    private static volatile MinecraftServer activeServer;
 
     @Override
     public void onInitialize() {
@@ -50,6 +61,21 @@ public final class ShizukuBridgeLib implements ModInitializer {
         CommandRegistrationCallback.EVENT.register(
                 (dispatcher, registryAccess, environment) -> ShizukuBridgeServerCommands.register(dispatcher)
         );
+        // 服务端生命周期：记录当前服务端实例、广播作者模式警告/命令结果，
+        // 并在每次开服/停服时强制复位内存中的 devMode，保证 MC 重启后自动失效。
+        ServerLifecycleEvents.SERVER_STARTING.register(server -> {
+            activeServer = server;
+            DevModeManager.reset();
+        });
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            DevModeManager.reset();
+        });
+        ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
+            if (activeServer == server) {
+                activeServer = null;
+            }
+            DevModeManager.reset();
+        });
         startHttpsServer();
     }
 
@@ -187,5 +213,93 @@ public final class ShizukuBridgeLib implements ModInitializer {
      */
     public static LocalHttpsBridgeServer getHttpsServer() {
         return httpsServer;
+    }
+
+    /**
+     * 向所有在线玩家广播红色作者模式警告。
+     *
+     * <p>调用方负责传入完整文案，例如：
+     * {@code 警告 作者模式 正在执行高危命令 <command>}。</p>
+     */
+    public static void broadcastRedWarning(String message) {
+        if (message == null || message.isBlank()) {
+            return;
+        }
+        broadcastChat(Text.literal(message).formatted(Formatting.RED));
+    }
+
+    /**
+     * 将客户端回传的 Shell 结构化执行结果（stdout/stderr/exitCode）打印到
+     * Minecraft 聊天栏（广播给所有在线玩家）。
+     */
+    public static void broadcastShellResult(ClientCommandQueue.CommandResult result) {
+        if (result == null) {
+            return;
+        }
+        boolean success = result.ok() && (result.exitCode() == null || result.exitCode() == 0);
+        Formatting headColor = success ? Formatting.GREEN : Formatting.RED;
+        List<Text> lines = new ArrayList<>();
+        String exitCode = result.exitCode() == null ? "?" : String.valueOf(result.exitCode());
+        lines.add(Text.literal("[ShizukuBridge] shell 执行结果 action="
+                        + result.action() + " status=" + result.status()
+                        + " exitCode=" + exitCode)
+                .formatted(headColor));
+        if (result.stdout() != null && !result.stdout().isEmpty()) {
+            lines.add(Text.literal("stdout: " + abbreviateForChat(result.stdout()))
+                    .formatted(Formatting.GRAY));
+        }
+        if (result.stderr() != null && !result.stderr().isEmpty()) {
+            lines.add(Text.literal("stderr: " + abbreviateForChat(result.stderr()))
+                    .formatted(Formatting.YELLOW));
+        }
+        if ((result.stdout() == null || result.stdout().isEmpty())
+                && (result.stderr() == null || result.stderr().isEmpty())
+                && result.detail() != null
+                && !result.detail().isBlank()) {
+            lines.add(Text.literal("detail: " + abbreviateForChat(result.detail()))
+                    .formatted(Formatting.GRAY));
+        }
+        MinecraftServer server = activeServer;
+        if (server == null) {
+            LOGGER.warn("Minecraft server not available; shell result not broadcast: {}",
+                    result.detail());
+            return;
+        }
+        try {
+            server.execute(() -> {
+                for (Text line : lines) {
+                    server.getPlayerManager().broadcast(line, false);
+                }
+            });
+        } catch (Throwable t) {
+            LOGGER.warn("Failed to broadcast shell result to Minecraft chat", t);
+        }
+    }
+
+    private static void broadcastChat(Text text) {
+        MinecraftServer server = activeServer;
+        if (server == null) {
+            LOGGER.warn("Minecraft server not available; chat broadcast skipped");
+            return;
+        }
+        try {
+            server.execute(() -> {
+                try {
+                    server.getPlayerManager().broadcast(text, false);
+                } catch (Throwable t) {
+                    LOGGER.warn("Failed to broadcast chat message", t);
+                }
+            });
+        } catch (Throwable t) {
+            LOGGER.warn("Failed to schedule chat broadcast", t);
+        }
+    }
+
+    private static String abbreviateForChat(String value) {
+        String singleLine = value.replace("\r", " ").replace("\n", " | ");
+        if (singleLine.length() <= 600) {
+            return singleLine;
+        }
+        return singleLine.substring(0, 600) + "...(truncated, total=" + value.length() + ")";
     }
 }

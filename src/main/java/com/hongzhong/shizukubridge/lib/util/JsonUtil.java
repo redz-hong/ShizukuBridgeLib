@@ -57,6 +57,18 @@ public final class JsonUtil {
         return value instanceof String str ? str : null;
     }
 
+    public static Double getDouble(Map<String, Object> json, String key) {
+        Object value = json.get(key);
+        if (value instanceof Number number) {
+            double result = number.doubleValue();
+            if (Double.isNaN(result) || Double.isInfinite(result)) {
+                return null;
+            }
+            return result;
+        }
+        return null;
+    }
+
     public static Long getLong(Map<String, Object> json, String key) {
         Object value = json.get(key);
         if (value instanceof Long l) {
