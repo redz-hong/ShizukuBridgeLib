@@ -15,7 +15,7 @@ ShizukuBridgeLib —— 当前代码功能总结
 - 模组 ID：shizukubridge_lib
 - 包名：com.hongzhong.shizukubridge.lib
 - Maven group：com.hongzhong.shizukubridge.lib
-- 版本：mod_version 1.3.1
+- 版本：mod_version 1.3.2
 - 产物名：archives_base_name = shizukubridge-lib
 - Minecraft / Fabric / Java：
   * Minecraft 1.21.1
@@ -42,8 +42,8 @@ ShizukuBridgeLib —— 当前代码功能总结
     LICENSE_shizukubridge-lib。
 - 构建命令：./gradlew build
 - 产物：
-  * build/libs/shizukubridge-lib-1.3.1.jar（Remapped 构建产物）
-  * build/libs/shizukubridge-lib-1.3.1-sources.jar（源码包）
+  * build/libs/shizukubridge-lib-1.3.2.jar（Remapped 构建产物）
+  * build/libs/shizukubridge-lib-1.3.2-sources.jar（源码包）
 - 入口：com.hongzhong.shizukubridge.lib.ShizukuBridgeLib
   （实现 net.fabricmc.api.ModInitializer，声明于 fabric.mod.json 的
   entrypoints.main）；客户端入口
@@ -51,7 +51,7 @@ ShizukuBridgeLib —— 当前代码功能总结
   （实现 ClientModInitializer，声明于 entrypoints.client）
 - 公开静态成员：
   * MOD_ID = "shizukubridge_lib"
-  * VERSION = "1.3.1"
+  * VERSION = "1.3.2"
   * LOGGER（SLF4J Logger）
   * getBridge()：获取当前 ISystemBridge 实例
   * getHttpsServer()：获取 LocalHttpsBridgeServer 实例，未启动时为 null
@@ -262,7 +262,7 @@ ShizukuBridgeLib —— 当前代码功能总结
 1. POST /api/hello
    - 请求体可空或 {}（非空时必须是 JSON 对象）；
    - 返回 data：
-     * version：ShizukuBridgeLib.getVersion()（当前为 "1.3.1"）
+     * version：ShizukuBridgeLib.getVersion()（当前为 "1.3.2"）
      * service："shizukubridge-lib"
      * port：配置的实际监听端口（整数）
      * android：PlatformUtil.isAndroid()（布尔）
@@ -271,7 +271,7 @@ ShizukuBridgeLib —— 当前代码功能总结
      * inFlightCommands：已派发等待客户端回传结果的命令数量
      * devMode：服务端内存作者模式状态（只读）
    - 示例响应：
-     {"ok":true,"data":{"version":"1.3.1","service":"shizukubridge-lib",
+     {"ok":true,"data":{"version":"1.3.2","service":"shizukubridge-lib",
      "port":47110,"android":false,"windows":false,
      "pendingCommands":0,"inFlightCommands":0,"devMode":false}}
    - 客户端 ShizukuBridge 每 10 秒调用一次该接口做健康检查，成功后
@@ -655,9 +655,9 @@ src/main/：
 --------------------------------------------------------------------
 已完成的构建与测试：
 - ./gradlew build 通过（BUILD SUCCESSFUL）；
-- 生成 build/libs/shizukubridge-lib-1.3.1.jar 与
-  build/libs/shizukubridge-lib-1.3.1-sources.jar（v1.3.1 修复客户端指令树拦截
-  /sbl tts、/sbl notify、/sbl shell、/sbl dev 无法转发到服务端的问题）；
+- 生成 build/libs/shizukubridge-lib-1.3.2.jar 与
+  build/libs/shizukubridge-lib-1.3.2-sources.jar（v1.3.2 更新作者模式密码的
+  硬编码盐与 PBKDF2-HMAC-SHA256 哈希，并包含客户端指令树转发修复）；
 - HTTPS 冒烟测试全部通过，覆盖：
   * Token 正确时 /api/hello 返回 200 与 data 字段；
   * Token 缺失/错误返回 401 unauthorized；

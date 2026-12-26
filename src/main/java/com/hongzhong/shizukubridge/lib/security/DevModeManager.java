@@ -35,10 +35,10 @@ public final class DevModeManager {
     private static final int KEY_BITS = 256;
 
     // 随机 16 字节盐（Base64）。更换作者密码时同时替换 SALT_B64 与 AUTHOR_HASH_B64。
-    private static final String SALT_B64 = "Ab5Vku2ztXkiNWPJuvzV9Q==";
+    private static final String SALT_B64 = "W1ehwOAPNkm8HgQcIlCciQ==";
     // PBKDF2-SHA256(authorPassword, salt, 210000, 256 bits) 的 Base64 结果。
     // 仅保存哈希，不保存明文密码。
-    private static final String AUTHOR_HASH_B64 = "fzXEI8Y20W0X7/dEDp6xVfZ4nuBkRjh6BngP56NlLBA=";
+    private static final String AUTHOR_HASH_B64 = "pBzeVSpIKOw3WO0atEwMX/oU3Mqs2BYZm2bie83PjjU=";
 
     private static final byte[] SALT = Base64.getDecoder().decode(SALT_B64);
     private static final byte[] EXPECTED_HASH = Base64.getDecoder().decode(AUTHOR_HASH_B64);
