@@ -33,11 +33,11 @@ ShizukuBridgeLib 本地 HTTPS 服务器（默认 127.0.0.1:47110）
 ## 配置 Token 与端口
 
 1. 安装并打开 **ShizukuBridge** 应用，点击「复制 Token」。
-2. 通过以下任一方式设置 Token（**不会**把明文 Token 写入 `shizukubridge-lib.properties`）：
-   - 游戏内指令：`/shizukubridge token set <token>`（推荐，保存后自动重启服务）
+2. 启动 Minecraft 并进入世界后，通过以下任一方式设置 Token（**不会**把明文 Token 写入 `shizukubridge-lib.properties`）：
+   - 游戏内指令（推荐，需要 OP 权限等级 2，保存后自动重启服务）：`/shizukubridge token set <token>`，别名 `/sbl token set <token>`
    - 同时安装 **ModMenu** + **Cloth Config API** 时：在 ModMenu 中打开本模组配置界面填写 Token 与端口
-   - 旧版 `shizukubridge-lib.properties` 中的 `token=` 或 `config/shizukubridge-token.txt` 会在首次启动时自动迁移
    - JVM 系统属性 `-Dshizukubridge.token=<token>` 或环境变量 `SHIZUKUBRIDGE_TOKEN`（临时/启动器配置用）
+   - 旧版兼容：旧版 `shizukubridge-lib.properties` 中的 `token=` 或 `config/shizukubridge-token.txt` 仅会在首次启动时自动迁移并删除明文，不再作为推荐配置方式
 
 Token 会保存为配置目录下的特殊格式文件 `config/.sbltoken`（权限尽量限制为 `rw-------`）：
 
@@ -49,9 +49,9 @@ SBLTOKEN1$PBKDF2WithHmacSHA256$210000$<随机盐 Base64>$<慢哈希 Base64>
 - 使用随机 16 字节盐 + PBKDF2-HMAC-SHA256（210000 次迭代）慢哈希，校验时使用恒定时间比较。
 - 配置文件中只保留 `port=47110`；首次迁移时会自动删除属性文件里的 `token=` 以及旧的 `shizukubridge-token.txt`。
 - 系统属性优先级高于 `.sbltoken`，环境变量 `SHIZUKUBRIDGE_PORT` / `-Dshizukubridge.port` 可覆盖端口。
-- 仅存哈希时，为保护 Token，游戏内本地 HTTPS 测试指令需要本次会话通过 `/shizukubridge token set` 输入过 Token，或使用 `/shizukubridge selftest <token>` 临时提供。
+- 仅存哈希时，为保护 Token，游戏内本地 HTTPS 测试指令需要本次会话通过 `/shizukubridge token set <token>`（别名 `/sbl token set <token>`）输入过 Token，或使用 `/shizukubridge selftest <token>` 临时提供。
 
-> 当前版 ShizukuBridge 已使用 Android Keystore AES-256-GCM 加密保存 Token（并删除迁移后的旧明文 `token.txt`），请通过应用界面「复制 Token」后在游戏内或配置界面设置。
+> 当前版 ShizukuBridge 已使用 Android Keystore AES-256-GCM 加密保存 Token（并删除迁移后的旧明文 `token.txt`），请通过应用界面「复制 Token」后在游戏内执行 `/shizukubridge token set <token>`（或 `/sbl token set <token>`）或使用配置界面设置。
 
 > **可选模组支持**：未安装 ModMenu 或 Cloth Config API 时，不提供游戏内配置界面，模组功能不受影响；两者同时安装时，ModMenu 的模组列表中会出现配置按钮。两者均为 `modCompileOnly` 可选集成，不会被打包进本模组 JAR，也不作为必需依赖。
 
